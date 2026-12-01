@@ -514,6 +514,10 @@ fun OfferWallScreen(
           }
         }
       }
+
+      item(key = "offer_wall_unity_banner") {
+        com.example.util.UnityBannerAdView()
+      }
     }
   }
 }

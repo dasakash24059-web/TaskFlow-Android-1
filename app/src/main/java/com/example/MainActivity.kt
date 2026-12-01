@@ -1032,6 +1032,7 @@ private fun AuthenticatedWorkspace(
                     },
                     onNavigateToScratchCard = {
                       viewModel.setScratchCardScreenVisible(true)
+                      com.example.util.UnityAdsHelper.preloadRewardedAd(context, force = false)
                     },
                     onNavigateToPromoCode = {
                       viewModel.setPromoCodeScreenVisible(true)
@@ -1439,7 +1440,7 @@ private fun AuthenticatedWorkspace(
                 taskLink = taskLink
               )
             },
-            onUpdateCampaignDetails = { id, title, client, desc, budget, target, cat, reward, startDate, endDate, eligibility, _, _ ->
+            onUpdateCampaignDetails = { id, title, client, desc, budget, target, cat, reward, startDate, endDate, eligibility, iconUrl, taskLink ->
               viewModel.updateCampaignDetails(
                 campaignId = id,
                 title = title,
@@ -1451,7 +1452,9 @@ private fun AuthenticatedWorkspace(
                 rewardPerTaskCents = reward,
                 startDate = startDate,
                 endDate = endDate,
-                eligibilityRules = eligibility
+                eligibilityRules = eligibility,
+                appIconUrl = iconUrl,
+                taskLink = taskLink
               )
             },
             databaseId = databaseId,

@@ -303,19 +303,13 @@ fun AdminWithdrawalRequestsSection(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
       ) {
-        Column(modifier = Modifier.weight(1f)) {
-          Text(
-            text = "Withdrawals & Gift Cards (${withdrawalRequests.size})",
-            style = MaterialTheme.typography.titleMedium,
-            color = AdminTextDark,
-            fontWeight = FontWeight.SemiBold
-          )
-          Text(
-            text = "Tap any request to review, fulfill manually, or reject & refund",
-            style = MaterialTheme.typography.labelSmall,
-            color = AdminTextMuted
-          )
-        }
+        Text(
+          text = "Withdrawals & Gift Cards (${withdrawalRequests.size})",
+          style = MaterialTheme.typography.titleMedium,
+          color = AdminTextDark,
+          fontWeight = FontWeight.SemiBold,
+          modifier = Modifier.weight(1f)
+        )
         OutlinedButton(
           onClick = { showAvailabilityDialog = true },
           shape = RoundedCornerShape(10.dp),

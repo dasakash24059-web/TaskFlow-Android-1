@@ -206,21 +206,13 @@ fun AdminCampaignTrackingSection(
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically
         ) {
-          Column(modifier = Modifier.weight(1f)) {
-            Text(
-              text = "Universal Campaign Tracking",
-              style = MaterialTheme.typography.titleMedium,
-              fontWeight = FontWeight.Bold,
-              color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-              text = "Server-authoritative S2S networks, configs & net TF analytics (125 TF = ₹1)",
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-              maxLines = 2,
-              overflow = TextOverflow.Ellipsis
-            )
-          }
+          Text(
+            text = "Campaign Tracking",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f)
+          )
           IconButton(
             onClick = onRefreshAll,
             modifier = Modifier.testTag("campaign_tracking_refresh_button")

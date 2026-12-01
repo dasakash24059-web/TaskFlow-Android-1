@@ -88,23 +88,64 @@ fun formatVisibleUserEmail(email: String?, role: String? = null): String {
   return if (trimmed.isNotEmpty()) trimmed else "Verified Member"
 }
 
-const val MAX_TASK_URL_LENGTH: Int = 2000
+const val MAX_TASK_URL_LENGTH: Int = 1000
 
 /**
- * Validates that a Task URL is a well-formed HTTPS link (e.g., Google Play Store or website link).
+ * Normalizes a Task or Campaign URL so common user inputs without a scheme (such as
+ * "play.google.com/store/apps/details?id=..." or "t.me/channel") are automatically
+ * upgraded to canonical "https://" links, while explicit insecure schemes like "http://"
+ * are left intact so HTTPS validation properly rejects them.
+ */
+fun normalizeTaskUrl(rawUrl: String): String {
+  val trimmed = rawUrl.trim()
+  if (trimmed.isEmpty()) return ""
+  return when {
+    trimmed.startsWith("https://", ignoreCase = true) ->
+      "https://" + trimmed.substring(8).trim()
+    !trimmed.contains("://") &&
+      trimmed.firstOrNull()?.isLetterOrDigit() == true &&
+      trimmed.contains(".") ->
+      "https://$trimmed"
+    else -> trimmed
+  }
+}
+
+private val FIRESTORE_HTTPS_TASK_LINK_REGEX = Regex("^https://[^\\s]+\\.[^\\s]+.*$")
+private val IPV4_HOST_Check_REGEX = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
+
+/**
+ * Validates that a Task URL is a well-formed HTTPS link matching firestore.rules
+ * `isValidHttpsTaskLink` (`^https://[^\s]+\.[^\s]+.*$`, max 1000 chars) while allowing
+ * tracking macros such as `{click_id}` or `{user_id}` in the query/path.
  */
 fun isValidTaskUrl(rawUrl: String): Boolean {
   val trimmed = rawUrl.trim()
   if (trimmed.isEmpty() || trimmed.length > MAX_TASK_URL_LENGTH) return false
-  if (!trimmed.startsWith("https://", ignoreCase = true)) return false
-  return try {
-    val uri = URI(trimmed)
-    val scheme = uri.scheme?.lowercase(Locale.US)
-    val host = uri.host
-    scheme == "https" && !host.isNullOrBlank() && host.contains(".") && !trimmed.contains(" ")
-  } catch (e: Exception) {
-    false
+  if (!trimmed.startsWith("https://")) return false
+  if (trimmed.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F || it == '<' || it == '>' }) {
+    return false
   }
+  if (!FIRESTORE_HTTPS_TASK_LINK_REGEX.matches(trimmed)) return false
+
+  val withoutScheme = trimmed.removePrefix("https://")
+  val authorityEnd = withoutScheme.indexOfAny(charArrayOf('/', '?', '#')).let {
+    if (it == -1) withoutScheme.length else it
+  }
+  val authority = withoutScheme.substring(0, authorityEnd)
+  if (authority.isBlank() || authority.contains('@')) return false
+
+  val host = authority.substringBefore(':').lowercase(Locale.US)
+  if (host.isBlank() || !host.contains('.')) return false
+  if (host.startsWith('.') || host.endsWith('.') || host.contains("..")) return false
+  if (host == "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) {
+    return false
+  }
+  if (IPV4_HOST_Check_REGEX.matches(host)) return false
+
+  val tld = host.substringAfterLast('.')
+  if (tld.length < 2) return false
+
+  return true
 }
 
 /**

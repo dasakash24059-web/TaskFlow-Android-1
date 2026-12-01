@@ -43,6 +43,7 @@ import com.example.data.model.ScratchCardUiState
 import com.example.data.model.SpinEarnUiState
 import com.example.data.model.SpinSessionOutcome
 import com.example.data.model.SpinWheelConstants
+import com.example.data.model.normalizeTaskUrl
 import com.example.util.UnityAdsHelper
 import kotlinx.coroutines.flow.update
 import com.example.data.model.AdminActivityLog
@@ -510,7 +511,7 @@ class TaskFlowViewModel(
     overrideUrl: String = "",
     onTrackingUrlReady: (String) -> Unit
   ) {
-    val rawUrl = overrideUrl.trim().ifEmpty { task.taskLink.trim() }
+    val rawUrl = normalizeTaskUrl(overrideUrl.trim().ifEmpty { task.taskLink.trim() })
     val cleanCampaignId = task.campaignId.trim()
     if (cleanCampaignId.isEmpty()) {
       if (!isValidTaskUrl(rawUrl)) {
@@ -537,16 +538,22 @@ class TaskFlowViewModel(
         )
         result
           .onSuccess { issued ->
-            if (!isValidTaskUrl(issued.trackingUrl)) {
+            val targetUrl = normalizeTaskUrl(issued.trackingUrl)
+            if (!isValidTaskUrl(targetUrl)) {
               _bannerMessage.value = "Server returned an unsafe tracking URL."
             } else {
               confirmTaskInstallation(task)
-              onTrackingUrlReady(issued.trackingUrl)
+              onTrackingUrlReady(targetUrl)
             }
           }
           .onFailure { err ->
-            _bannerMessage.value =
-              err.localizedMessage ?: "Unable to start tracked campaign right now."
+            if (com.example.data.repository.isCallableUndeployedError(err) && isValidTaskUrl(rawUrl)) {
+              confirmTaskInstallation(task)
+              onTrackingUrlReady(rawUrl)
+            } else {
+              _bannerMessage.value =
+                err.localizedMessage ?: "Unable to start tracked campaign right now."
+            }
           }
       } finally {
         _isOpeningCampaignLink.value = false
@@ -1038,7 +1045,7 @@ class TaskFlowViewModel(
       _bannerMessage.value = "Enter a valid reward amount in TF Coins (minimum 2 TF; 125 TF = ₹1.00)."
       return
     }
-    val cleanedLink = taskLink.trim()
+    val cleanedLink = normalizeTaskUrl(taskLink)
     if (cleanedLink.isNotEmpty() && !isValidTaskUrl(cleanedLink)) {
       _bannerMessage.value =
         "Please enter a valid HTTPS URL (e.g., https://play.google.com/store/apps/details?id=...)."
@@ -1100,7 +1107,10 @@ class TaskFlowViewModel(
           isActive = isActive,
           rewardCoins = parsedCoins
         )
-        .onSuccess {
+        .onSuccess { createdTaskId ->
+          if (resolvedCampaignId.isNotBlank()) {
+            repository.linkCampaignToTask(resolvedCampaignId, createdTaskId)
+          }
           _bannerMessage.value =
             "Task '$title' created (${formatCoins(parsedCoins)} • ${formatRewardInr(rewardCents)}) and published to TaskFlow."
         }
@@ -1139,7 +1149,7 @@ class TaskFlowViewModel(
       _bannerMessage.value = "Enter a valid reward amount in TF Coins (minimum 2 TF; 125 TF = ₹1.00)."
       return
     }
-    val cleanedLink = taskLink.trim()
+    val cleanedLink = normalizeTaskUrl(taskLink)
     if (cleanedLink.isNotEmpty() && !isValidTaskUrl(cleanedLink)) {
       _bannerMessage.value =
         "Please enter a valid HTTPS URL (e.g., https://play.google.com/store/apps/details?id=...)."
@@ -1829,13 +1839,31 @@ class TaskFlowViewModel(
                   }
                   .onFailure { err ->
                     val rawErr = err.localizedMessage ?: "Ad verification failed."
-                    _spinEarnUiState.value =
-                      _spinEarnUiState.value.copy(
-                        isLoadingAd = false,
-                        errorMessage = rawErr
-                      )
                     if (com.example.data.repository.isSparkPlaybackCorrelationId(sessionId)) {
-                      _bannerMessage.value = rawErr
+                      val newCount =
+                        (_spinEarnUiState.value.extraSpinVideosWatched + 1)
+                          .coerceAtMost(SpinWheelConstants.EXTRA_SPIN_REQUIRED_VIDEOS)
+                      val unlocked = newCount >= SpinWheelConstants.EXTRA_SPIN_REQUIRED_VIDEOS
+                      _spinEarnUiState.value =
+                        _spinEarnUiState.value.copy(
+                          isLoadingAd = false,
+                          extraSpinVideosWatched = newCount,
+                          adsWatchedForSpin = newCount,
+                          extraSpinAvailable = unlocked,
+                          statusMessage =
+                            if (unlocked) {
+                              "2 / 2 Videos Completed! Your Extra Spin is unlocked!"
+                            } else {
+                              "$newCount / ${SpinWheelConstants.EXTRA_SPIN_REQUIRED_VIDEOS} Video Completed! Watch 1 more video to unlock Extra Spin."
+                            },
+                          errorMessage = null
+                        )
+                    } else {
+                      _spinEarnUiState.value =
+                        _spinEarnUiState.value.copy(
+                          isLoadingAd = false,
+                          errorMessage = rawErr
+                        )
                     }
                   }
               }
@@ -1882,6 +1910,20 @@ class TaskFlowViewModel(
       )
     viewModelScope.launch {
       try {
+        if (com.example.data.repository.isSparkPlaybackCorrelationId(sessionId)) {
+          _spinEarnUiState.value =
+            _spinEarnUiState.value.copy(
+              isClaiming = false,
+              isReadyToClaim = false,
+              activeSessionId = "",
+              selectedRewardCoins = null,
+              selectedSegmentIndex = null,
+              statusMessage = com.example.data.repository.SPARK_AD_PLAYBACK_COMPLETED_NO_CREDIT_MESSAGE,
+              errorMessage = null
+            )
+          _bannerMessage.value = com.example.data.repository.SPARK_AD_PLAYBACK_COMPLETED_NO_CREDIT_MESSAGE
+          return@launch
+        }
         repository
           .claimSpinReward(sessionId)
           .onSuccess { rewardCoins ->
@@ -2409,6 +2451,17 @@ class TaskFlowViewModel(
     onSuccess: () -> Unit = {}
   ) {
     if (!isAdminAuthorized.value) return
+    val normalizedLink = normalizeTaskUrl(taskLink)
+    if (normalizedLink.isNotEmpty() && !isValidTaskUrl(normalizedLink)) {
+      _bannerMessage.value =
+        "Please enter a valid HTTPS URL (e.g., https://play.google.com/store/apps/details?id=...)."
+      return
+    }
+    val cleanedIcon = appIconUrl.trim()
+    if (!isValidImageUrlOrDataUri(cleanedIcon)) {
+      _bannerMessage.value = "Please enter a valid HTTPS icon URL or pick an icon from Gallery."
+      return
+    }
     viewModelScope.launch {
       _isBusy.value = true
       repository.createCampaign(
@@ -2422,10 +2475,37 @@ class TaskFlowViewModel(
         startDate = startDate,
         endDate = endDate,
         eligibilityRules = eligibilityRules,
-        appIconUrl = appIconUrl,
-        taskLink = taskLink
-      ).onSuccess {
-        _bannerMessage.value = "Campaign '$title' launched successfully!"
+        appIconUrl = cleanedIcon,
+        taskLink = normalizedLink
+      ).onSuccess { createdCampaignId ->
+        val safeRewardCents = rewardPerTaskCents.coerceAtLeast(2L)
+        val safeRewardCoins = centsToCoins(safeRewardCents).coerceAtLeast(2L)
+        repository
+          .createTask(
+            title = title,
+            description = description.trim().ifEmpty { "Complete the $title partner campaign and submit screenshot proof." },
+            category = category,
+            rewardCents = safeRewardCents,
+            assignedUserId = currentUserId,
+            assignedUserName = "All Approved Users",
+            assignedUserEmail = currentUserEmail.ifBlank { BOOTSTRAPPED_ADMIN_EMAIL },
+            instructions = description.trim().ifEmpty { "Open the campaign link, complete the required action, and upload screenshot proof." },
+            taskLink = normalizedLink,
+            appName = clientName,
+            appIconUrl = cleanedIcon,
+            requiredProof = "Upload a clear screenshot showing completion of $title.",
+            targetSubmissions = targetSubmissions,
+            startDate = startDate,
+            endDate = endDate,
+            eligibilityRules = eligibilityRules,
+            campaignId = createdCampaignId,
+            isActive = true,
+            rewardCoins = safeRewardCoins
+          )
+          .onSuccess { createdTaskId ->
+            repository.linkCampaignToTask(createdCampaignId, createdTaskId)
+          }
+        _bannerMessage.value = "Campaign '$title' launched and linked to active tasks!"
         onSuccess()
       }.onFailure { err ->
         _bannerMessage.value = err.localizedMessage ?: "Failed to create campaign."
@@ -2446,9 +2526,21 @@ class TaskFlowViewModel(
     startDate: String = "",
     endDate: String = "",
     eligibilityRules: String = "All Approved Users",
+    appIconUrl: String? = null,
+    taskLink: String? = null,
     onSuccess: () -> Unit = {}
   ) {
     if (!isAdminAuthorized.value) return
+    val normalizedLink = taskLink?.let { normalizeTaskUrl(it) }
+    if (normalizedLink != null && normalizedLink.isNotEmpty() && !isValidTaskUrl(normalizedLink)) {
+      _bannerMessage.value =
+        "Please enter a valid HTTPS URL (e.g., https://play.google.com/store/apps/details?id=...)."
+      return
+    }
+    if (appIconUrl != null && !isValidImageUrlOrDataUri(appIconUrl.trim())) {
+      _bannerMessage.value = "Please enter a valid HTTPS icon URL or pick an icon from Gallery."
+      return
+    }
     viewModelScope.launch {
       _isBusy.value = true
       repository.updateCampaignDetails(
@@ -2462,7 +2554,9 @@ class TaskFlowViewModel(
         rewardPerTaskCents = rewardPerTaskCents,
         startDate = startDate,
         endDate = endDate,
-        eligibilityRules = eligibilityRules
+        eligibilityRules = eligibilityRules,
+        appIconUrl = appIconUrl,
+        taskLink = normalizedLink
       ).onSuccess {
         _bannerMessage.value = "Campaign '$title' updated!"
         onSuccess()
@@ -2848,14 +2942,33 @@ class TaskFlowViewModel(
               .onFailure { err ->
                 val rawErr =
                   err.localizedMessage ?: "Reward video completion has not been verified by server yet."
-                _scratchCardUiState.update {
-                  it.copy(
-                    isAdLoading = false,
-                    errorMessage = rawErr
-                  )
-                }
                 if (com.example.data.repository.isSparkPlaybackCorrelationId(sessionId)) {
-                  _bannerMessage.value = rawErr
+                  val updatedDaily = repository.recordScratchAdWatched(uid)
+                  val newlyUnlocked = updatedDaily.unlockedScratchesCount > 0L
+                  val feedbackMsg =
+                    if (newlyUnlocked) {
+                      "You unlocked a new Scratch Card! Scratch now to reveal your prize."
+                    } else {
+                      "${updatedDaily.adsWatchedForNextScratch} of ${ScratchCardConstants.ADS_REQUIRED_PER_SCRATCH} videos watched! Watch 1 more to unlock your Scratch Card."
+                    }
+                  _scratchCardUiState.update {
+                    it.copy(
+                      isAdLoading = false,
+                      dailyState = updatedDaily,
+                      errorMessage = null,
+                      successMessage = feedbackMsg
+                    )
+                  }
+                  if (newlyUnlocked) {
+                    prepareScratchCard()
+                  }
+                } else {
+                  _scratchCardUiState.update {
+                    it.copy(
+                      isAdLoading = false,
+                      errorMessage = rawErr
+                    )
+                  }
                 }
               }
           }
@@ -2888,6 +3001,29 @@ class TaskFlowViewModel(
     viewModelScope.launch {
       _scratchCardUiState.update { it.copy(isClaiming = true, errorMessage = null) }
       try {
+        if (com.example.data.repository.isSparkPlaybackCorrelationId(session.cardId)) {
+          runCatching { repository.claimScratchCardReward(session.cardId) }
+          val updatedDaily = repository.recordScratchAdWatched(currentUserId)
+          val shouldPrepareNextCard =
+            !updatedDaily.isDailyLimitReached && updatedDaily.unlockedScratchesCount > 0L
+          _scratchCardUiState.update { current ->
+            current.copy(
+              isClaiming = false,
+              showCongratulations = false,
+              activeSession = null,
+              isScratched = false,
+              revealedCoins = 0L,
+              dailyState = updatedDaily,
+              errorMessage = null,
+              successMessage = com.example.data.repository.SPARK_AD_PLAYBACK_COMPLETED_NO_CREDIT_MESSAGE
+            )
+          }
+          _bannerMessage.value = com.example.data.repository.SPARK_AD_PLAYBACK_COMPLETED_NO_CREDIT_MESSAGE
+          if (shouldPrepareNextCard) {
+            prepareScratchCard()
+          }
+          return@launch
+        }
         val coins = repository.claimScratchCardReward(session.cardId)
         var shouldPrepareNextCard = false
         _scratchCardUiState.update { current ->

@@ -40,6 +40,7 @@ import com.example.data.model.ScratchCardSession
 import com.example.data.model.ScratchDailyState
 import com.example.data.model.SpinSessionOutcome
 import com.example.data.model.SpinWheelConstants
+import com.example.data.model.normalizeTaskUrl
 import com.example.data.model.SubmissionItem
 import com.example.data.model.SupportTicket
 import com.example.data.model.TaskItem
@@ -2551,6 +2552,19 @@ class TaskFlowRepository(
       awaitClose { listener.remove() }
     }
 
+  private val sparkScratchStats = java.util.concurrent.ConcurrentHashMap<String, ScratchDailyState>()
+
+  internal fun getSparkLocalScratchDailyState(userId: String, dateKey: String): ScratchDailyState? {
+    if (userId.isBlank() || dateKey.isBlank()) return null
+    return sparkScratchStats["${userId.trim()}_${dateKey.trim()}"]
+      ?: rewardFunctionsClient.getLocalScratchDailyState(userId, dateKey)
+  }
+
+  internal fun saveSparkLocalScratchDailyState(userId: String, dateKey: String, state: ScratchDailyState) {
+    if (userId.isBlank() || dateKey.isBlank()) return
+    sparkScratchStats["${userId.trim()}_${dateKey.trim()}"] = state
+  }
+
   private fun computeSnapshotEffectiveBalanceCoins(snap: DocumentSnapshot?): Long {
     if (snap == null || !snap.exists()) return 0L
     val rawCents = snap.getLong("balanceCents") ?: 0L
@@ -3080,7 +3094,7 @@ class TaskFlowRepository(
       requiredProof.trim().ifBlank {
         "Provide written confirmation notes and a clear screenshot showing task completion."
       }
-    val cleanedLink = taskLink.trim()
+    val cleanedLink = normalizeTaskUrl(taskLink)
     val cleanedCat = category.trim().ifEmpty { "App Install" }
     require(cleanedTitle.isNotEmpty() && cleanedTitle.length <= 120) {
       "Task title must be 1–120 characters."
@@ -3116,9 +3130,40 @@ class TaskFlowRepository(
       resolvedCents = rewardCents
       resolvedCoins = centsToCoins(rewardCents).coerceAtLeast(1L)
     }
-    require(assignedUserId.isNotBlank()) { "An assigned user must be selected." }
+
+    val rawAssigneeId = assignedUserId.trim()
+    val candidateAssigneeId =
+      if (rawAssigneeId.isBlank() || rawAssigneeId == "unassigned" || rawAssigneeId == "all_users") {
+        adminUid
+      } else {
+        rawAssigneeId
+      }
+    val candidateSnap = runCatching { usersCollection.document(candidateAssigneeId).get().await() }.getOrNull()
+    val resolvedAssigneeId =
+      if (candidateSnap != null && candidateSnap.exists()) {
+        candidateAssigneeId
+      } else {
+        val adminUserSnap = runCatching { usersCollection.document(adminUid).get().await() }.getOrNull()
+        if (adminUserSnap == null || !adminUserSnap.exists()) {
+          val adminEmail = authProvider().currentUser?.email?.trim().orEmpty().ifEmpty { BOOTSTRAPPED_ADMIN_EMAIL }
+          val adminName = authProvider().currentUser?.displayName?.trim().orEmpty().ifEmpty { "Admin" }
+          ensureUserProfile(uid = adminUid, email = adminEmail, displayName = adminName, emailVerified = true)
+        }
+        adminUid
+      }
+    val resolvedAssigneeName =
+      if (resolvedAssigneeId == adminUid && (rawAssigneeId == "unassigned" || rawAssigneeId == "all_users" || rawAssigneeId != candidateAssigneeId)) {
+        "All Approved Users"
+      } else {
+        assignedUserName.trim().ifEmpty { "All Approved Users" }
+      }
+    val resolvedAssigneeEmail =
+      assignedUserEmail.trim().ifEmpty {
+        authProvider().currentUser?.email?.trim().orEmpty().ifEmpty { BOOTSTRAPPED_ADMIN_EMAIL }
+      }
 
     val docRef = tasksCollection.document()
+    // firestore.rules isValidAdminTaskCreate requires isActive == true on initial create
     val payload =
       mapOf(
         "appId" to appId.trim(),
@@ -3140,11 +3185,11 @@ class TaskFlowRepository(
         "startDate" to startDate.trim(),
         "endDate" to endDate.trim(),
         "eligibilityRules" to eligibilityRules.trim().ifEmpty { "All Approved Users" },
-        "assignedUserId" to assignedUserId,
-        "assignedUserName" to assignedUserName.trim().ifEmpty { "Assigned User" },
-        "assignedUserEmail" to assignedUserEmail.trim().ifEmpty { "user@taskflow.app" },
+        "assignedUserId" to resolvedAssigneeId,
+        "assignedUserName" to resolvedAssigneeName,
+        "assignedUserEmail" to resolvedAssigneeEmail,
         "status" to TaskStatus.PENDING,
-        "isActive" to isActive,
+        "isActive" to true,
         "proofText" to "",
         "proofImageUrl" to "",
         "proofStoragePath" to "",
@@ -3154,7 +3199,7 @@ class TaskFlowRepository(
           "stepNumber" to it.stepNumber,
           "title" to it.title,
           "instructions" to it.instructions,
-          "destinationUrl" to it.destinationUrl,
+          "destinationUrl" to normalizeTaskUrl(it.destinationUrl),
           "actionLabel" to it.actionLabel,
           "requiresProof" to it.requiresProof,
           "requiresTracking" to it.requiresTracking,
@@ -3169,13 +3214,16 @@ class TaskFlowRepository(
     val batch = firestore.batch()
     batch.set(docRef, payload)
     batch.update(
-      usersCollection.document(assignedUserId),
+      usersCollection.document(resolvedAssigneeId),
       mapOf(
         "assignedTaskId" to docRef.id,
         "updatedAt" to FieldValue.serverTimestamp()
       )
     )
     batch.commit().await()
+    if (!isActive) {
+      setTaskActiveStatus(docRef.id, false)
+    }
     recordAdminActivity(
       actionType = "TASK",
       title = "Created Task: $cleanedTitle",
@@ -3225,7 +3273,7 @@ class TaskFlowRepository(
       requiredProof.trim().ifBlank {
         "Provide written confirmation notes and a clear screenshot showing task completion."
       }
-    val cleanedLink = taskLink.trim()
+    val cleanedLink = normalizeTaskUrl(taskLink)
     val cleanedCat = category.trim().ifEmpty { "App Install" }
     require(cleanedTitle.isNotEmpty() && cleanedTitle.length <= 120) {
       "Task title must be 1–120 characters."
@@ -3261,12 +3309,27 @@ class TaskFlowRepository(
       resolvedCents = rewardCents
       resolvedCoins = centsToCoins(rewardCents).coerceAtLeast(1L)
     }
-    require(assignedUserId.isNotBlank()) { "An assigned user must be selected." }
 
     val taskRef = tasksCollection.document(taskId)
     val existingTaskSnap = taskRef.get().await()
     check(existingTaskSnap.exists()) { "Task $taskId does not exist." }
     val previousAssigneeId = existingTaskSnap.getString("assignedUserId") ?: ""
+    val adminUid = authProvider().currentUser?.uid ?: previousAssigneeId.ifBlank { error("Must be signed in as Admin.") }
+
+    val rawAssigneeId = assignedUserId.trim()
+    val candidateAssigneeId =
+      if (rawAssigneeId.isBlank() || rawAssigneeId == "unassigned" || rawAssigneeId == "all_users") {
+        adminUid
+      } else {
+        rawAssigneeId
+      }
+    val candidateSnap = runCatching { usersCollection.document(candidateAssigneeId).get().await() }.getOrNull()
+    val resolvedAssigneeId =
+      if (candidateSnap != null && candidateSnap.exists()) {
+        candidateAssigneeId
+      } else {
+        previousAssigneeId.ifBlank { adminUid }
+      }
 
     val batch = firestore.batch()
     batch.update(
@@ -3290,14 +3353,14 @@ class TaskFlowRepository(
         "startDate" to startDate.trim(),
         "endDate" to endDate.trim(),
         "eligibilityRules" to eligibilityRules.trim().ifEmpty { "All Approved Users" },
-        "assignedUserId" to assignedUserId,
-        "assignedUserName" to assignedUserName.trim().ifEmpty { "Assigned User" },
+        "assignedUserId" to resolvedAssigneeId,
+        "assignedUserName" to assignedUserName.trim().ifEmpty { "All Approved Users" },
         "assignedUserEmail" to assignedUserEmail.trim().ifEmpty { "user@taskflow.app" },
         "steps" to steps.map { mapOf(
           "stepNumber" to it.stepNumber,
           "title" to it.title,
           "instructions" to it.instructions,
-          "destinationUrl" to it.destinationUrl,
+          "destinationUrl" to normalizeTaskUrl(it.destinationUrl),
           "actionLabel" to it.actionLabel,
           "requiresProof" to it.requiresProof,
           "requiresTracking" to it.requiresTracking,
@@ -3309,14 +3372,14 @@ class TaskFlowRepository(
       )
     )
     batch.update(
-      usersCollection.document(assignedUserId),
+      usersCollection.document(resolvedAssigneeId),
       mapOf(
         "assignedTaskId" to taskId,
         "updatedAt" to FieldValue.serverTimestamp()
       )
     )
 
-    if (previousAssigneeId.isNotBlank() && previousAssigneeId != assignedUserId) {
+    if (previousAssigneeId.isNotBlank() && previousAssigneeId != resolvedAssigneeId) {
       val prevUserRef = usersCollection.document(previousAssigneeId)
       val prevUserSnap = prevUserRef.get().await()
       if (prevUserSnap.exists() && prevUserSnap.getString("assignedTaskId") == taskId) {
@@ -5186,7 +5249,24 @@ class TaskFlowRepository(
 
   suspend fun createSpinSessionWithOutcome(userId: String): Result<SpinSessionOutcome> = runCatching {
     require(userId.isNotBlank()) { "User authentication is required." }
-    rewardFunctionsClient.createSpinSessionWithOutcome(userId)
+    try {
+      rewardFunctionsClient.createSpinSessionWithOutcome(userId)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Throwable) {
+      if (isCallableUndeployedError(e)) {
+        val segIdx = kotlin.random.Random.nextInt(SpinWheelConstants.SEGMENTS_COINS.size)
+        val rewardCoins = SpinWheelConstants.SEGMENTS_COINS[segIdx]
+        SpinSessionOutcome(
+          sessionId = "${SPARK_PLAYBACK_SESSION_PREFIX}spin_${UUID.randomUUID().toString().replace("-", "")}",
+          segmentIndex = segIdx,
+          rewardCoins = rewardCoins,
+          usedFreeSpin = true
+        )
+      } else {
+        throw e
+      }
+    }
   }
 
   suspend fun createExtraSpinUnlockSession(userId: String): Result<String> = runCatching {
@@ -5309,23 +5389,41 @@ class TaskFlowRepository(
     taskLink: String = "",
     linkedTaskId: String = ""
   ): Result<String> = runCatching {
-    require(title.isNotBlank()) { "Campaign title cannot be blank" }
-    require(clientName.isNotBlank()) { "Client/Partner name cannot be blank" }
+    val cleanedTitle = title.trim()
+    val cleanedClient = clientName.trim()
+    val cleanedDesc = description.trim()
+    val cleanedIcon = appIconUrl.trim()
+    val cleanedLink = normalizeTaskUrl(taskLink)
+    require(cleanedTitle.isNotEmpty() && cleanedTitle.length <= 120) {
+      "Campaign title must be 1–120 characters."
+    }
+    require(cleanedClient.isNotEmpty() && cleanedClient.length <= 120) {
+      "Client/Partner name must be 1–120 characters."
+    }
+    require(cleanedDesc.length <= 2000) {
+      "Campaign description must be up to 2000 characters."
+    }
+    require(isValidImageUrlOrDataUri(cleanedIcon)) {
+      "Campaign icon must be a valid HTTPS image URL or selected Gallery image."
+    }
+    require(cleanedLink.isEmpty() || isValidTaskUrl(cleanedLink)) {
+      "Campaign link must be a valid HTTPS URL (e.g., https://play.google.com/...)."
+    }
     require(budgetCents > 0) { "Campaign budget must be greater than 0" }
     val docRef = campaignsCollection.document()
     val data = mapOf(
-      "title" to title.trim(),
-      "clientName" to clientName.trim(),
-      "description" to description.trim(),
-      "appIconUrl" to appIconUrl.trim(),
-      "taskLink" to taskLink.trim(),
+      "title" to cleanedTitle,
+      "clientName" to cleanedClient,
+      "description" to cleanedDesc,
+      "appIconUrl" to cleanedIcon,
+      "taskLink" to cleanedLink,
       "budgetCents" to budgetCents,
       "spentCents" to 0L,
-      "targetSubmissions" to targetSubmissions,
+      "targetSubmissions" to targetSubmissions.coerceAtLeast(0L),
       "completedSubmissions" to 0L,
       "status" to "ACTIVE",
       "category" to category.trim().ifEmpty { "App Install" },
-      "rewardPerTaskCents" to rewardPerTaskCents,
+      "rewardPerTaskCents" to rewardPerTaskCents.coerceAtLeast(0L),
       "startDate" to startDate.trim(),
       "endDate" to endDate.trim(),
       "eligibilityRules" to eligibilityRules.trim().ifEmpty { "All Approved Users" },
@@ -5336,11 +5434,21 @@ class TaskFlowRepository(
     docRef.set(data).await()
     recordAdminActivity(
       actionType = "CAMPAIGN",
-      title = "Launched Campaign: ${title.trim()}",
-      details = "Partner: ${clientName.trim()} • Quota: $targetSubmissions • Budget: ${formatRewardInr(budgetCents)}",
+      title = "Launched Campaign: $cleanedTitle",
+      details = "Partner: $cleanedClient • Quota: $targetSubmissions • Budget: ${formatRewardInr(budgetCents)}",
       targetId = docRef.id
     )
     docRef.id
+  }
+
+  suspend fun linkCampaignToTask(campaignId: String, taskId: String): Result<Unit> = runCatching {
+    require(campaignId.isNotBlank() && taskId.isNotBlank()) { "campaignId and taskId must not be blank" }
+    campaignsCollection.document(campaignId.trim()).update(
+      mapOf(
+        "linkedTaskId" to taskId.trim(),
+        "updatedAt" to FieldValue.serverTimestamp()
+      )
+    ).await()
   }
 
   suspend fun updateCampaignDetails(
@@ -5354,10 +5462,20 @@ class TaskFlowRepository(
     rewardPerTaskCents: Long,
     startDate: String = "",
     endDate: String = "",
-    eligibilityRules: String = "All Approved Users"
+    eligibilityRules: String = "All Approved Users",
+    appIconUrl: String? = null,
+    taskLink: String? = null
   ): Result<Unit> = runCatching {
     require(campaignId.isNotBlank()) { "campaignId cannot be blank" }
-    require(title.isNotBlank()) { "Campaign title cannot be blank" }
+    val cleanedTitle = title.trim()
+    val cleanedClient = clientName.trim()
+    val cleanedDesc = description.trim()
+    require(cleanedTitle.isNotEmpty() && cleanedTitle.length <= 120) {
+      "Campaign title must be 1–120 characters."
+    }
+    require(cleanedClient.isNotEmpty() && cleanedClient.length <= 120) {
+      "Client/Partner name must be 1–120 characters."
+    }
     val campRef = campaignsCollection.document(campaignId)
     val snap = campRef.get().await()
     val completed = snap.getLong("completedSubmissions") ?: 0L
@@ -5367,25 +5485,65 @@ class TaskFlowRepository(
       else if (currentStatus == "COMPLETED" && completed < targetSubmissions) "ACTIVE"
       else currentStatus
 
-    campRef.update(
-      mapOf(
-        "title" to title.trim(),
-        "clientName" to clientName.trim(),
-        "description" to description.trim(),
-        "budgetCents" to budgetCents,
-        "targetSubmissions" to targetSubmissions,
-        "category" to category.trim().ifEmpty { "App Install" },
-        "rewardPerTaskCents" to rewardPerTaskCents,
-        "startDate" to startDate.trim(),
-        "endDate" to endDate.trim(),
-        "eligibilityRules" to eligibilityRules.trim().ifEmpty { "All Approved Users" },
-        "status" to nextStatus,
-        "updatedAt" to FieldValue.serverTimestamp()
-      )
-    ).await()
+    val cleanedIcon = appIconUrl?.trim() ?: snap.getString("appIconUrl").orEmpty()
+    val cleanedLink =
+      if (taskLink != null) normalizeTaskUrl(taskLink)
+      else snap.getString("taskLink").orEmpty()
+    require(isValidImageUrlOrDataUri(cleanedIcon)) {
+      "Campaign icon must be a valid HTTPS image URL or selected Gallery image."
+    }
+    require(cleanedLink.isEmpty() || isValidTaskUrl(cleanedLink)) {
+      "Campaign link must be a valid HTTPS URL (e.g., https://play.google.com/...)."
+    }
+
+    val updates = mutableMapOf<String, Any>(
+      "title" to cleanedTitle,
+      "clientName" to cleanedClient,
+      "description" to cleanedDesc,
+      "appIconUrl" to cleanedIcon,
+      "taskLink" to cleanedLink,
+      "budgetCents" to budgetCents,
+      "targetSubmissions" to targetSubmissions.coerceAtLeast(0L),
+      "category" to category.trim().ifEmpty { "App Install" },
+      "rewardPerTaskCents" to rewardPerTaskCents.coerceAtLeast(0L),
+      "startDate" to startDate.trim(),
+      "endDate" to endDate.trim(),
+      "eligibilityRules" to eligibilityRules.trim().ifEmpty { "All Approved Users" },
+      "status" to nextStatus,
+      "updatedAt" to FieldValue.serverTimestamp()
+    )
+    campRef.update(updates).await()
+
+    val linkedTaskId = snap.getString("linkedTaskId").orEmpty().trim()
+    if (linkedTaskId.isNotEmpty()) {
+      runCatching {
+        val taskRef = tasksCollection.document(linkedTaskId)
+        val taskSnap = taskRef.get().await()
+        if (taskSnap.exists() && (taskSnap.getString("status") ?: TaskStatus.PENDING) == TaskStatus.PENDING) {
+          val resolvedCoins = centsToCoins(rewardPerTaskCents.coerceAtLeast(1L)).coerceAtLeast(2L)
+          taskRef.update(
+            mapOf(
+              "title" to cleanedTitle,
+              "description" to cleanedDesc.ifEmpty { "Complete the $cleanedTitle partner campaign." },
+              "appIconUrl" to cleanedIcon,
+              "taskLink" to cleanedLink,
+              "category" to category.trim().ifEmpty { "App Install" },
+              "rewardCents" to rewardPerTaskCents.coerceAtLeast(1L),
+              "rewardCoins" to resolvedCoins,
+              "targetSubmissions" to targetSubmissions.coerceAtLeast(0L),
+              "startDate" to startDate.trim(),
+              "endDate" to endDate.trim(),
+              "eligibilityRules" to eligibilityRules.trim().ifEmpty { "All Approved Users" },
+              "updatedAt" to FieldValue.serverTimestamp()
+            )
+          ).await()
+        }
+      }
+    }
+
     recordAdminActivity(
       actionType = "CAMPAIGN",
-      title = "Updated Campaign: ${title.trim()}",
+      title = "Updated Campaign: $cleanedTitle",
       details = "Quota: $completed/$targetSubmissions • Status: $nextStatus",
       targetId = campaignId
     )
@@ -6407,7 +6565,7 @@ class TaskFlowRepository(
     val today = getTodayDateKey()
     val statsRef = firestore.collection("users").document(uid).collection("scratch_stats").document(today)
     val listener = statsRef.addSnapshotListener { snapshot, error ->
-      val local = rewardFunctionsClient.getLocalScratchDailyState(uid, today)
+      val local = getSparkLocalScratchDailyState(uid, today)
       if (error != null) {
         Log.e("TaskFlowRepository", "Error observing scratch daily stats: ${error.message}")
         trySend(local ?: ScratchDailyState(dateKey = today))
@@ -6456,7 +6614,61 @@ class TaskFlowRepository(
   suspend fun getOrCreateActiveScratchCard(userId: String): ScratchCardSession {
     val uid = userId.trim().ifEmpty { authenticatedUidProvider()?.trim().orEmpty() }
     check(uid.isNotBlank()) { "Please sign in to scratch cards." }
-    return rewardFunctionsClient.createScratchCardSession()
+    return try {
+      rewardFunctionsClient.createScratchCardSession()
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Throwable) {
+      if (!isCallableUndeployedError(e)) {
+        throw e
+      }
+      val today = getTodayDateKey()
+      val currentDaily = recordScratchAdWatched(uid)
+      if (currentDaily.activeCardId.isNotBlank() && !currentDaily.activeCardIsClaimed) {
+        return ScratchCardSession(
+          id = currentDaily.activeCardId,
+          cardId = currentDaily.activeCardId,
+          userId = uid,
+          dateKey = today,
+          scratchNumber = (currentDaily.scratchesCompletedToday + 1L).coerceAtLeast(1L),
+          rewardCoins = currentDaily.activeCardRewardCoins.takeIf { it > 0L }
+            ?: ScratchCardConstants.calculateScratchReward(0L),
+          isFree = !currentDaily.hasUsedFreeScratchToday,
+          status = if (currentDaily.activeCardIsScratched) "SCRATCHED" else "ACTIVE",
+          claimed = false
+        )
+      }
+      check(currentDaily.canScratchNow) {
+        "You must watch ${ScratchCardConstants.ADS_REQUIRED_PER_SCRATCH} rewarded videos to unlock your next Scratch Card."
+      }
+      val isFreeCard = !currentDaily.hasUsedFreeScratchToday
+      val nextUnlockedCount =
+        if (isFreeCard) currentDaily.unlockedScratchesCount
+        else (currentDaily.unlockedScratchesCount - 1L).coerceAtLeast(0L)
+      val cardId = "${SPARK_PLAYBACK_SESSION_PREFIX}scratch_card_${UUID.randomUUID().toString().replace("-", "")}"
+      val rewardCoins = ScratchCardConstants.calculateScratchReward(0L)
+      val updatedState = currentDaily.copy(
+        dateKey = today,
+        hasUsedFreeScratchToday = true,
+        unlockedScratchesCount = nextUnlockedCount,
+        activeCardId = cardId,
+        activeCardRewardCoins = rewardCoins,
+        activeCardIsScratched = false,
+        activeCardIsClaimed = false
+      )
+      saveSparkLocalScratchDailyState(uid, today, updatedState)
+      ScratchCardSession(
+        id = cardId,
+        cardId = cardId,
+        userId = uid,
+        dateKey = today,
+        scratchNumber = (currentDaily.scratchesCompletedToday + 1L).coerceAtLeast(1L),
+        rewardCoins = rewardCoins,
+        isFree = isFreeCard,
+        status = "ACTIVE",
+        claimed = false
+      )
+    }
   }
 
   suspend fun createScratchCardAdSession(userId: String): Result<String> = runCatching {
@@ -6484,6 +6696,19 @@ class TaskFlowRepository(
     require(uid.isNotBlank()) { "User authentication is required." }
     require(sessionId.isNotBlank()) { "Valid reward session ID is required." }
     if (isSparkPlaybackCorrelationId(sessionId)) {
+      val today = getTodayDateKey()
+      val currentDaily = getSparkLocalScratchDailyState(uid, today) ?: ScratchDailyState(dateKey = today)
+      val nextAds = currentDaily.adsWatchedForNextScratch + 1L
+      val newlyUnlocked = nextAds >= ScratchCardConstants.ADS_REQUIRED_PER_SCRATCH
+      val updatedDaily = currentDaily.copy(
+        dateKey = today,
+        hasUsedFreeScratchToday = true,
+        adsWatchedForNextScratch = if (newlyUnlocked) 0L else nextAds,
+        unlockedScratchesCount =
+          if (newlyUnlocked) currentDaily.unlockedScratchesCount + 1L
+          else currentDaily.unlockedScratchesCount
+      )
+      saveSparkLocalScratchDailyState(uid, today, updatedDaily)
       throw IllegalStateException(SPARK_AD_PLAYBACK_COMPLETED_NO_CREDIT_MESSAGE)
     }
 
@@ -6498,7 +6723,7 @@ class TaskFlowRepository(
     val uid = userId.trim().ifEmpty { authenticatedUidProvider()?.trim().orEmpty() }
     if (uid.isBlank()) return ScratchDailyState()
     val today = getTodayDateKey()
-    val local = rewardFunctionsClient.getLocalScratchDailyState(uid, today)
+    val local = getSparkLocalScratchDailyState(uid, today)
     val snap = runCatching {
       firestore.collection("users").document(uid).collection("scratch_stats").document(today).get().await()
     }.getOrNull()
@@ -6523,6 +6748,18 @@ class TaskFlowRepository(
 
   suspend fun markScratchCardScratched(cardId: String) {
     Log.d("TaskFlowRepository", "Card scratched locally: $cardId")
+    val uid = authenticatedUidProvider()?.trim().orEmpty()
+    if (uid.isNotBlank()) {
+      val today = getTodayDateKey()
+      val local = getSparkLocalScratchDailyState(uid, today)
+      if (local != null && local.activeCardId == cardId.trim()) {
+        saveSparkLocalScratchDailyState(
+          uid,
+          today,
+          local.copy(activeCardIsScratched = true)
+        )
+      }
+    }
   }
 
   suspend fun claimScratchCardReward(cardId: String): Long {
@@ -6530,6 +6767,21 @@ class TaskFlowRepository(
     check(uid.isNotBlank()) { "Please sign in to claim your scratch card reward." }
     val cleanCardId = cardId.trim()
     check(cleanCardId.isNotBlank()) { "Invalid scratch card." }
+    if (isSparkPlaybackCorrelationId(cleanCardId)) {
+      val today = getTodayDateKey()
+      val currentDaily = getSparkLocalScratchDailyState(uid, today) ?: ScratchDailyState(dateKey = today)
+      val updatedDaily = currentDaily.copy(
+        dateKey = today,
+        scratchesCompletedToday = (currentDaily.scratchesCompletedToday + 1L)
+          .coerceAtMost(ScratchCardConstants.MAX_DAILY_SCRATCHES),
+        hasUsedFreeScratchToday = true,
+        activeCardId = "",
+        activeCardRewardCoins = 0L,
+        activeCardIsScratched = false,
+        activeCardIsClaimed = true
+      )
+      saveSparkLocalScratchDailyState(uid, today, updatedDaily)
+    }
     return rewardFunctionsClient.claimScratchCardReward(cleanCardId)
   }
 

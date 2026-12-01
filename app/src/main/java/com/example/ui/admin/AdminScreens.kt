@@ -118,6 +118,7 @@ import com.example.data.model.TelegramTaskItem
 import com.example.data.model.TransactionRecord
 import com.example.data.model.TransactionType
 import com.example.data.model.UserProfile
+import com.example.data.model.normalizeTaskUrl
 import com.example.data.model.WithdrawalAvailabilityConfig
 import com.example.data.model.WithdrawalMethod
 import com.example.data.model.centsToCoins
@@ -524,19 +525,12 @@ fun AdminDashboardScreen(
               horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
               TaskFlowBrandLogo(size = 40.dp)
-              Column {
-                Text(
-                  text = "TaskFlow Admin",
-                  style = MaterialTheme.typography.titleMedium,
-                  color = Color.White,
-                  fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                  text = "Mobile Control Center",
-                  style = MaterialTheme.typography.labelSmall,
-                  color = Color(0xFFDBEAFE)
-                )
-              }
+              Text(
+                text = "TaskFlow Admin",
+                style = MaterialTheme.typography.titleMedium,
+                color = Color.White,
+                fontWeight = FontWeight.SemiBold
+              )
             }
           }
 
@@ -1082,7 +1076,7 @@ private fun AdminTasksTabContent(
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-              text = "Create your first task with an App/Website name, HTTPS link, step-by-step instructions, and required proof details.",
+              text = "Tap below to create your first task.",
               style = MaterialTheme.typography.bodyMedium,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
               textAlign = TextAlign.Center
@@ -1188,7 +1182,7 @@ private fun AdminTasksTabContent(
               ) {
                 Column(modifier = Modifier.padding(10.dp)) {
                   Text(
-                    text = "STEP-BY-STEP INSTRUCTIONS",
+                    text = "INSTRUCTIONS",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold
@@ -1477,7 +1471,7 @@ private fun SubmissionReviewCard(
         Column(modifier = Modifier.weight(1f)) {
           Text(text = task.title, style = MaterialTheme.typography.titleLarge)
           Text(
-            text = "$appOrSiteLabel • Submitted by ${task.assignedUserName} (${formatVisibleUserEmail(task.assignedUserEmail)})",
+            text = "$appOrSiteLabel • ${formatVisibleUserEmail(task.assignedUserEmail)}",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
           )
@@ -1552,7 +1546,7 @@ private fun SubmissionReviewCard(
       ) {
         Column(modifier = Modifier.padding(14.dp)) {
           Text(
-            text = "1. WRITTEN TEXT PROOF",
+            text = "WRITTEN PROOF",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.primary,
             fontWeight = FontWeight.SemiBold
@@ -1591,7 +1585,7 @@ private fun SubmissionReviewCard(
                 modifier = Modifier.size(16.dp)
               )
               Text(
-                text = "2. UPLOADED PHOTO / SCREENSHOT PROOF",
+                text = "SCREENSHOT PROOF",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.SemiBold
@@ -2466,17 +2460,28 @@ private fun TaskEditorDialog(
       }
     }
 
+  val allUsersOption = remember {
+    UserProfile(
+      id = "all_users",
+      userId = "all_users",
+      displayName = "All Approved Users",
+      email = "all@taskflow.app",
+      role = "admin"
+    )
+  }
+
   var selectedAssignee by remember {
     mutableStateOf(
       existingTask?.let { t ->
         registeredUsers.firstOrNull { (it.userId.ifBlank { it.id }) == t.assignedUserId }
-      } ?: defaultAssignee ?: registeredUsers.firstOrNull() ?: UserProfile(id = "unassigned", displayName = "All Users", email = "all@taskflow.app")
+      } ?: defaultAssignee ?: allUsersOption
     )
   }
 
-  val isLinkValid = taskLink.isBlank() || isValidTaskUrl(taskLink)
+  val normalizedTaskLink = normalizeTaskUrl(taskLink)
+  val isLinkValid = normalizedTaskLink.isBlank() || isValidTaskUrl(normalizedTaskLink)
   val isIconValid = appIconUrl.isBlank() || isValidImageUrlOrDataUri(appIconUrl)
-  val isRewardValid = (rewardCoinsStr.trim().toLongOrNull() ?: 0L) > 0L
+  val isRewardValid = (rewardCoinsStr.trim().toLongOrNull() ?: 0L) >= 2L
   val canSave =
     title.isNotBlank() &&
       description.isNotBlank() &&
@@ -2493,7 +2498,7 @@ private fun TaskEditorDialog(
         verticalAlignment = Alignment.CenterVertically
       ) {
         Text(
-          text = if (existingTask == null) "Unified Task & Campaign Form" else "Edit Task / Campaign",
+          text = if (existingTask == null) "Create Task" else "Edit Task",
           style = MaterialTheme.typography.titleMedium,
           fontWeight = FontWeight.SemiBold,
           modifier = Modifier.weight(1f)
@@ -2524,7 +2529,7 @@ private fun TaskEditorDialog(
             color = MaterialTheme.colorScheme.primaryContainer
           ) {
             Text(
-              text = "LIVE USER PREVIEW — How users see this task before you publish",
+              text = "USER PREVIEW",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onPrimaryContainer,
               fontWeight = FontWeight.SemiBold,
@@ -2579,9 +2584,9 @@ private fun TaskEditorDialog(
           modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
           verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-          // SECTION A: BASIC TASK & CAMPAIGN INFO
+          // SECTION A: BASIC INFO
           Text(
-            text = "1. Basic Task & Campaign Identity",
+            text = "1. Basic Info",
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.primary,
             fontWeight = FontWeight.SemiBold
@@ -2591,8 +2596,8 @@ private fun TaskEditorDialog(
           OutlinedTextField(
             value = title,
             onValueChange = { title = it },
-            label = { Text("Task / Campaign Title") },
-            placeholder = { Text("e.g., Install & Review App on Google Play") },
+            label = { Text("Task Title") },
+            placeholder = { Text("e.g., Install & Review App") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth().testTag("task_modal_title_input")
           )
@@ -2601,8 +2606,8 @@ private fun TaskEditorDialog(
           OutlinedTextField(
             value = appName,
             onValueChange = { appName = it },
-            label = { Text("App Name or Website Name") },
-            placeholder = { Text("e.g., TaskFlow Companion / Acme Store") },
+            label = { Text("App / Website Name") },
+            placeholder = { Text("e.g., TaskFlow / Acme Store") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth().testTag("task_modal_app_name_input")
           )
@@ -2632,7 +2637,7 @@ private fun TaskEditorDialog(
                     appIconUrl = it
                   }
                 },
-                label = { Text("App Icon URL (Optional HTTPS)") },
+                label = { Text("App Icon URL (Optional)") },
                 placeholder = { Text("https://example.com/icon.png") },
                 singleLine = true,
                 isError = !isIconValid,
@@ -2672,7 +2677,7 @@ private fun TaskEditorDialog(
 
           // 4. Task Category
           Text(
-            text = "Task Category",
+            text = "Category",
             style = MaterialTheme.typography.labelLarge
           )
           Row(
@@ -2691,7 +2696,7 @@ private fun TaskEditorDialog(
 
           // SECTION B: LINK, REWARD & DESCRIPTION
           Text(
-            text = "2. Reward, Link & Overview",
+            text = "2. Reward & Link",
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.primary,
             fontWeight = FontWeight.SemiBold
@@ -2701,7 +2706,7 @@ private fun TaskEditorDialog(
           OutlinedTextField(
             value = rewardCoinsStr,
             onValueChange = { rewardCoinsStr = it.filter { ch -> ch.isDigit() } },
-            label = { Text("Reward Amount (Coins • 125 Coins = ₹1)") },
+            label = { Text("Reward (Coins)") },
             placeholder = { Text("e.g. 500") },
             singleLine = true,
             isError = rewardCoinsStr.isNotBlank() && !isRewardValid,
@@ -2712,38 +2717,36 @@ private fun TaskEditorDialog(
           OutlinedTextField(
             value = taskLink,
             onValueChange = { taskLink = it },
-            label = { Text("App Installation Link or External HTTPS URL") },
+            label = { Text("Task Link (HTTPS)") },
             placeholder = { Text("https://play.google.com/store/apps/details?id=...") },
             singleLine = true,
             isError = taskLink.isNotBlank() && !isLinkValid,
             supportingText = {
               if (taskLink.isNotBlank() && !isLinkValid) {
                 Text(
-                  text = "Enter a valid HTTPS URL starting with https:// (e.g., Google Play Store or website link).",
+                  text = "Enter a valid HTTPS URL (e.g., https://play.google.com/...).",
                   color = MaterialTheme.colorScheme.error,
                   modifier = Modifier.testTag("task_modal_link_error")
                 )
-              } else {
-                Text("Supports Google Play Store links, website links, or any valid https:// URL.")
               }
             },
             modifier = Modifier.fillMaxWidth().testTag("task_modal_link_input")
           )
 
-          // 7. Task Overview / Description
+          // 7. Task Description
           OutlinedTextField(
             value = description,
             onValueChange = { description = it },
-            label = { Text("Task Overview / Description") },
-            placeholder = { Text("Summarize the goal and overview of this task…") },
+            label = { Text("Description") },
+            placeholder = { Text("Short task summary…") },
             minLines = 2,
             maxLines = 5,
             modifier = Modifier.fillMaxWidth().testTag("task_modal_desc_input")
           )
 
-          // SECTION C: INSTALLATION & DYNAMIC STEP-BY-STEP INSTRUCTIONS
+          // SECTION C: INSTRUCTIONS
           Text(
-            text = "3. Installation & Step-by-Step Instructions",
+            text = "3. Instructions",
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.primary,
             fontWeight = FontWeight.SemiBold
@@ -2752,22 +2755,22 @@ private fun TaskEditorDialog(
           OutlinedTextField(
             value = installationInstructions,
             onValueChange = { installationInstructions = it },
-            label = { Text("Installation Instructions (Optional)") },
-            placeholder = { Text("e.g., Download from Play Store, keep installed for at least 3 days") },
+            label = { Text("Install Notes (Optional)") },
+            placeholder = { Text("e.g., Download from Play Store") },
             singleLine = false,
             minLines = 2,
             maxLines = 3,
             modifier = Modifier.fillMaxWidth().testTag("task_modal_install_instructions_input")
           )
 
-          // 8. Step-by-Step Instructions (Text + Dynamic Reorderable Steps)
+          // 8. Step-by-Step Instructions
           OutlinedTextField(
             value = instructions,
             onValueChange = { instructions = it },
-            label = { Text("Step-by-Step Instructions") },
+            label = { Text("Instructions") },
             placeholder = {
               Text(
-                "1. Tap the task link above\n2. Complete the action\n3. Take a screenshot & submit written + photo proof…"
+                "1. Open link\n2. Complete task\n3. Submit screenshot proof"
               )
             },
             minLines = 3,
@@ -2775,7 +2778,7 @@ private fun TaskEditorDialog(
             modifier = Modifier.fillMaxWidth().testTag("task_modal_instructions_input")
           )
 
-          // Dynamic Step Builder (Add / Edit / Delete / Reorder)
+          // Dynamic Step Builder
           Surface(
             shape = RoundedCornerShape(12.dp),
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -2786,7 +2789,7 @@ private fun TaskEditorDialog(
               verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
               Text(
-                text = "Dynamic Structured Steps (${dynamicSteps.size}) — Add / Reorder / Delete",
+                text = "Steps (${dynamicSteps.size})",
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold
               )
@@ -2889,7 +2892,7 @@ private fun TaskEditorDialog(
               ) {
                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(4.dp))
-                Text("Add Step to Container")
+                Text("Add Step")
               }
             }
           }
@@ -2897,15 +2900,15 @@ private fun TaskEditorDialog(
           OutlinedTextField(
             value = completionDurationStr,
             onValueChange = { completionDurationStr = it.filter { ch -> ch.isDigit() } },
-            label = { Text("Required Completion Duration (Minutes)") },
+            label = { Text("Duration (Minutes)") },
             placeholder = { Text("e.g. 5") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth().testTag("task_modal_duration_input")
           )
 
-          // SECTION D: PROOF & VERIFICATION REQUIREMENTS
+          // SECTION D: PROOF REQUIREMENTS
           Text(
-            text = "4. Proof & Sample Screenshot Requirements",
+            text = "4. Proof Requirements",
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.primary,
             fontWeight = FontWeight.SemiBold
@@ -2915,9 +2918,9 @@ private fun TaskEditorDialog(
           OutlinedTextField(
             value = requiredProof,
             onValueChange = { requiredProof = it },
-            label = { Text("Written Feedback & Mandatory Proof Photo Requirement") },
+            label = { Text("Required Proof") },
             placeholder = {
-              Text("Specify what written details and screenshot the user must submit…")
+              Text("Required text and screenshot proof…")
             },
             minLines = 2,
             maxLines = 4,
@@ -2933,7 +2936,7 @@ private fun TaskEditorDialog(
             OutlinedTextField(
               value = refImageUrlInput,
               onValueChange = { refImageUrlInput = it },
-              label = { Text("Sample Proof Image URL (Optional)") },
+              label = { Text("Sample Image URL (Optional)") },
               singleLine = true,
               modifier = Modifier.weight(1f)
             )
@@ -2955,15 +2958,15 @@ private fun TaskEditorDialog(
           }
           if (referenceImages.isNotEmpty()) {
             Text(
-              text = "${referenceImages.size} sample reference screenshot(s) attached",
+              text = "${referenceImages.size} sample image(s) attached",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.primary
             )
           }
 
-          // SECTION E: CAMPAIGN QUOTA, SCHEDULE & ELIGIBILITY
+          // SECTION E: QUOTA & AVAILABILITY
           Text(
-            text = "5. Campaign Quota, Dates, Eligibility & Availability",
+            text = "5. Quota & Availability",
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.primary,
             fontWeight = FontWeight.SemiBold
@@ -2983,7 +2986,7 @@ private fun TaskEditorDialog(
             OutlinedTextField(
               value = eligibilityRules,
               onValueChange = { eligibilityRules = it },
-              label = { Text("Eligibility Rules") },
+              label = { Text("Eligibility") },
               singleLine = true,
               modifier = Modifier.weight(1f).testTag("task_modal_eligibility_input")
             )
@@ -2996,16 +2999,16 @@ private fun TaskEditorDialog(
             OutlinedTextField(
               value = startDate,
               onValueChange = { startDate = it },
-              label = { Text("Start Date (YYYY-MM-DD)") },
-              placeholder = { Text("2025-01-01") },
+              label = { Text("Start Date") },
+              placeholder = { Text("YYYY-MM-DD") },
               singleLine = true,
               modifier = Modifier.weight(1f).testTag("task_modal_start_date_input")
             )
             OutlinedTextField(
               value = endDate,
               onValueChange = { endDate = it },
-              label = { Text("End Date (YYYY-MM-DD)") },
-              placeholder = { Text("2025-12-31") },
+              label = { Text("End Date") },
+              placeholder = { Text("YYYY-MM-DD") },
               singleLine = true,
               modifier = Modifier.weight(1f).testTag("task_modal_end_date_input")
             )
@@ -3016,25 +3019,28 @@ private fun TaskEditorDialog(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
           ) {
-            Text("Task Availability:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+            Text("Status:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
             FilterChip(
               selected = isTaskActive,
               onClick = { isTaskActive = true },
-              label = { Text("Active / Published") }
+              label = { Text("Active") }
             )
             FilterChip(
               selected = !isTaskActive,
               onClick = { isTaskActive = false },
-              label = { Text("Paused / Hidden") }
+              label = { Text("Paused") }
             )
           }
 
           Text(
-            text = "Initial Highlighted Assignee (All eligible users can view & complete)",
+            text = "Assign To",
             style = MaterialTheme.typography.labelLarge
           )
+          val selectableAssignees = remember(registeredUsers) {
+            listOf(allUsersOption) + registeredUsers
+          }
           Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            registeredUsers.forEach { user ->
+            selectableAssignees.forEach { user ->
               val uid = user.userId.ifBlank { user.id }
               val isSelected = (selectedAssignee.userId.ifBlank { selectedAssignee.id }) == uid
               Surface(
@@ -3060,11 +3066,13 @@ private fun TaskEditorDialog(
                       text = user.displayName,
                       style = MaterialTheme.typography.labelLarge
                     )
-                    Text(
-                      text = formatVisibleUserEmail(user.email, user.role),
-                      style = MaterialTheme.typography.labelSmall,
-                      color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    if (uid != "all_users") {
+                      Text(
+                        text = formatVisibleUserEmail(user.email, user.role),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                      )
+                    }
                   }
                   if (isSelected) {
                     Icon(
@@ -3092,7 +3100,7 @@ private fun TaskEditorDialog(
               rewardCoinsStr = rewardCoinsStr.trim(),
               assignee = selectedAssignee,
               instructions = resolvedInstructions,
-              taskLink = taskLink.trim(),
+              taskLink = normalizedTaskLink,
               appName = appName.trim(),
               appIconUrl = appIconUrl.trim(),
               requiredProof = requiredProof.trim(),
@@ -3271,13 +3279,13 @@ fun AdminCampaignsTabContent(
           ) {
             Column(modifier = Modifier.weight(1f)) {
               Text(
-                text = "Campaign Management & Quotas",
+                text = "Campaigns",
                 style = MaterialTheme.typography.titleMedium,
                 color = AdminTextDark,
                 fontWeight = FontWeight.SemiBold
               )
               Text(
-                text = "Total: $totalCampaignsCount • Active: $activeCampaignsCount • Paused: $pausedCampaignsCount • Completed: $completedCampaignsCount",
+                text = "$activeCampaignsCount Active • $totalCampaignsCount Total",
                 style = MaterialTheme.typography.bodySmall,
                 color = AdminTextSecondary
               )
@@ -3310,7 +3318,7 @@ fun AdminCampaignsTabContent(
               modifier = Modifier.weight(1f)
             ) {
               Column(modifier = Modifier.padding(10.dp)) {
-                Text("Total / Used Budget", style = MaterialTheme.typography.labelSmall, color = AdminTextMuted)
+                Text("Budget (Total / Used)", style = MaterialTheme.typography.labelSmall, color = AdminTextMuted)
                 Text(
                   text = "${formatRewardInr(totalBudgetCents)} / ${formatRewardInr(usedBudgetCents)}",
                   style = MaterialTheme.typography.bodyMedium,
@@ -3331,15 +3339,15 @@ fun AdminCampaignsTabContent(
               modifier = Modifier.weight(1f)
             ) {
               Column(modifier = Modifier.padding(10.dp)) {
-                Text("Participation & Completion", style = MaterialTheme.typography.labelSmall, color = AdminTextMuted)
+                Text("Submissions", style = MaterialTheme.typography.labelSmall, color = AdminTextMuted)
                 Text(
-                  text = "$totalParticipation / $totalTargetQuota Submissions",
+                  text = "$totalParticipation / $totalTargetQuota",
                   style = MaterialTheme.typography.bodyMedium,
                   color = AdminTextDark,
                   fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                  text = "Completion Rate: $conversionRatePct%",
+                  text = "Completion: $conversionRatePct%",
                   style = MaterialTheme.typography.labelSmall,
                   color = AdminBluePrimary
                 )
@@ -3375,7 +3383,7 @@ fun AdminCampaignsTabContent(
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-              text = "Tap 'Launch' above to configure your first sponsor or partner campaign.",
+              text = "Tap 'Launch' to create a campaign.",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
               textAlign = TextAlign.Center
@@ -3695,17 +3703,30 @@ fun CampaignEditorDialog(
             modifier = Modifier.weight(1f)
           )
         }
+        val normalizedCampaignLink = normalizeTaskUrl(taskLink)
+        val isCampaignLinkValid = normalizedCampaignLink.isBlank() || isValidTaskUrl(normalizedCampaignLink)
         OutlinedTextField(
           value = taskLink,
           onValueChange = { taskLink = it },
           label = { Text("Campaign / App HTTPS Link (Optional)") },
           placeholder = { Text("https://play.google.com/store/apps/details?id=...") },
+          isError = !isCampaignLinkValid,
+          supportingText = {
+            if (!isCampaignLinkValid) {
+              Text(
+                text = "Must be a valid HTTPS URL (e.g., https://play.google.com/...).",
+                color = MaterialTheme.colorScheme.error
+              )
+            }
+          },
           singleLine = true,
           modifier = Modifier.fillMaxWidth()
         )
       }
     },
     confirmButton = {
+      val normalizedCampaignLink = normalizeTaskUrl(taskLink)
+      val isCampaignLinkValid = normalizedCampaignLink.isBlank() || isValidTaskUrl(normalizedCampaignLink)
       Button(
         onClick = {
           val budget = budgetStr.toLongOrNull() ?: 50000L
@@ -3723,10 +3744,10 @@ fun CampaignEditorDialog(
             endDate.trim(),
             eligibilityRules.trim().ifBlank { "All Approved Users" },
             appIconUrl.trim(),
-            taskLink.trim()
+            normalizedCampaignLink
           )
         },
-        enabled = title.isNotBlank() && clientName.isNotBlank()
+        enabled = title.isNotBlank() && clientName.isNotBlank() && isCampaignLinkValid
       ) {
         Text(if (existingCampaign == null) "Launch Campaign" else "Save Changes")
       }

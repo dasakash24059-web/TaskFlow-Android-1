@@ -170,84 +170,84 @@ val ADMIN_10_MAIN_SECTIONS: List<AdminNavSectionItem> =
       label = "Overview",
       icon = Icons.Default.Dashboard,
       tag = "admin_section_overview",
-      defaultSubtitle = "System summary & live KPIs"
+      defaultSubtitle = "Summary"
     ),
     AdminNavSectionItem(
       tab = AdminTab.USERS,
       label = "Users",
       icon = Icons.Default.People,
       tag = "admin_section_users",
-      defaultSubtitle = "Accounts & status controls"
+      defaultSubtitle = "Accounts"
     ),
     AdminNavSectionItem(
       tab = AdminTab.TASKS,
       label = "Tasks",
       icon = Icons.Default.Checklist,
       tag = "admin_section_tasks",
-      defaultSubtitle = "Create, publish & manage"
+      defaultSubtitle = "Manage tasks"
     ),
     AdminNavSectionItem(
       tab = AdminTab.CAMPAIGNS,
       label = "Campaigns",
       icon = Icons.Default.Campaign,
       tag = "admin_section_campaigns",
-      defaultSubtitle = "Budgets, quotas & status"
+      defaultSubtitle = "Quotas & budgets"
     ),
     AdminNavSectionItem(
       tab = AdminTab.CAMPAIGN_TRACKING,
       label = "Campaign Tracking",
       icon = Icons.Default.TrackChanges,
       tag = "admin_section_campaign_tracking",
-      defaultSubtitle = "S2S networks, configs & analytics"
+      defaultSubtitle = "Tracking"
     ),
     AdminNavSectionItem(
       tab = AdminTab.WITHDRAWALS,
       label = "Withdrawals",
       icon = Icons.Default.AccountBalanceWallet,
       tag = "admin_section_withdrawals",
-      defaultSubtitle = "Payout requests & history"
+      defaultSubtitle = "Payouts"
     ),
     AdminNavSectionItem(
       tab = AdminTab.COINS_REWARDS,
       label = "Coins & Rewards",
       icon = Icons.Default.MonetizationOn,
       tag = "admin_section_coins_rewards",
-      defaultSubtitle = "125 Coins = ₹1 • Ledgers"
+      defaultSubtitle = "Rewards"
     ),
     AdminNavSectionItem(
       tab = AdminTab.ANALYTICS,
       label = "Analytics",
       icon = Icons.Default.Analytics,
       tag = "admin_section_analytics",
-      defaultSubtitle = "Trends, charts & reports"
+      defaultSubtitle = "Reports"
     ),
     AdminNavSectionItem(
       tab = AdminTab.VERIFICATION_FRAUD,
       label = "Verification",
       icon = Icons.Default.VerifiedUser,
       tag = "admin_section_verification_fraud",
-      defaultSubtitle = "User & task proof checks"
+      defaultSubtitle = "Proof review"
     ),
     AdminNavSectionItem(
       tab = AdminTab.APP_SETTINGS,
       label = "App Settings",
       icon = Icons.Default.Settings,
       tag = "admin_section_app_settings",
-      defaultSubtitle = "Rules, limits & config"
+      defaultSubtitle = "Settings"
     ),
     AdminNavSectionItem(
       tab = AdminTab.ACTIVITY_LOGS,
       label = "Activity Logs",
       icon = Icons.Default.History,
       tag = "admin_section_activity_logs",
-      defaultSubtitle = "Chronological audit trail"
+      defaultSubtitle = "History"
     ),
     AdminNavSectionItem(
       tab = AdminTab.SUPPORT,
       label = "Support",
       icon = Icons.Default.SupportAgent,
       tag = "admin_section_support",
-      defaultSubtitle = "User tickets & replies"
+      defaultSubtitle = "Tickets"
     )
   )
 
@@ -310,17 +310,17 @@ fun AdminControlCenterHomeScreen(
       reviewTasks.size
     ) {
       mapOf(
-        AdminTab.OVERVIEW to "${users.size} Users • ${tasks.size} Tasks",
-        AdminTab.USERS to "${users.size} Total • $pendingUsersCount Pending",
-        AdminTab.TASKS to "$activeTasksCount Active • ${tasks.size} Total",
-        AdminTab.CAMPAIGNS to "$activeCampaignsCount Active • ${campaigns.size} Total",
-        AdminTab.CAMPAIGN_TRACKING to "S2S Networks, Configs & Net TF",
-        AdminTab.WITHDRAWALS to "$pendingWithdrawalsCount Pending • ${withdrawalRequests.size} Total",
-        AdminTab.COINS_REWARDS to "${formatCoins(totalDistributedCoins)} Paid",
-        AdminTab.ANALYTICS to "Daily, Weekly & Monthly",
-        AdminTab.VERIFICATION_FRAUD to "$pendingSubmissionsCount Proofs • $pendingUsersCount Users",
-        AdminTab.APP_SETTINGS to "v${BuildConfig.VERSION_NAME} • Rules & Limits",
-        AdminTab.ACTIVITY_LOGS to "${activityLogs.size + reviewTasks.size} Audit Events"
+        AdminTab.OVERVIEW to "${users.size} Users",
+        AdminTab.USERS to "${users.size} Users",
+        AdminTab.TASKS to "${tasks.size} Tasks",
+        AdminTab.CAMPAIGNS to "${campaigns.size} Campaigns",
+        AdminTab.CAMPAIGN_TRACKING to "Tracking",
+        AdminTab.WITHDRAWALS to "${withdrawalRequests.size} Requests",
+        AdminTab.COINS_REWARDS to formatCoins(totalDistributedCoins),
+        AdminTab.ANALYTICS to "Reports",
+        AdminTab.VERIFICATION_FRAUD to "$pendingSubmissionsCount Pending",
+        AdminTab.APP_SETTINGS to "v${BuildConfig.VERSION_NAME}",
+        AdminTab.ACTIVITY_LOGS to "History"
       )
     }
   val badgeCounts =
@@ -380,28 +380,19 @@ fun AdminControlCenterHomeScreen(
                 )
               }
               TaskFlowBrandLogo(size = 34.dp)
-              Column(modifier = Modifier.weight(1f)) {
-                Text(
-                  text = "Admin Control Center",
-                  style = MaterialTheme.typography.titleMedium,
-                  color = AdminTextDark,
-                  fontWeight = FontWeight.SemiBold,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                  text = "Authorized Administrator",
-                  style = MaterialTheme.typography.labelSmall,
-                  color = AdminBluePrimary,
-                  fontWeight = FontWeight.SemiBold,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis
-                )
-              }
+              Text(
+                text = "Admin Panel",
+                style = MaterialTheme.typography.titleMedium,
+                color = AdminTextDark,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+              )
             }
           }
 
-          // Compact Live Overview Statistics (Responsive 2x2 Grid so mobile screens never clip)
+          // Compact Live Overview Statistics (Responsive 2x2 Grid)
           Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
               modifier = Modifier.fillMaxWidth(),
@@ -410,7 +401,7 @@ fun AdminControlCenterHomeScreen(
               HomeStatMiniCard(
                 label = "TOTAL TASKS",
                 value = tasks.size.toString(),
-                subtitle = "$activeTasksCount Active",
+                subtitle = "",
                 icon = Icons.Default.Checklist,
                 testTag = "admin_metric_total_tasks",
                 modifier = Modifier.weight(1f)
@@ -418,7 +409,7 @@ fun AdminControlCenterHomeScreen(
               HomeStatMiniCard(
                 label = "NEEDS REVIEW",
                 value = pendingSubmissionsCount.toString(),
-                subtitle = "Pending Proofs",
+                subtitle = "",
                 icon = Icons.Default.RateReview,
                 testTag = "admin_metric_needs_review",
                 accentColor = if (pendingSubmissionsCount > 0) AdminAmberWarning else AdminBluePrimary,
@@ -432,7 +423,7 @@ fun AdminControlCenterHomeScreen(
               HomeStatMiniCard(
                 label = "APPROVED",
                 value = approvedSubmissionsCount.toString(),
-                subtitle = "Verified Tasks",
+                subtitle = "",
                 icon = Icons.Default.CheckCircle,
                 testTag = "admin_metric_approved",
                 accentColor = AdminGreenSuccess,
@@ -441,34 +432,12 @@ fun AdminControlCenterHomeScreen(
               HomeStatMiniCard(
                 label = "USERS",
                 value = users.size.toString(),
-                subtitle = "$activeUsersCount Active • $pendingUsersCount Pending",
+                subtitle = "",
                 icon = Icons.Default.People,
                 testTag = "admin_metric_users",
                 modifier = Modifier.weight(1f)
               )
             }
-          }
-
-          // Secondary Live Summary Pills
-          Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-          ) {
-            HomeQuickPill(
-              label = "Active Campaigns: $activeCampaignsCount/${campaigns.size}",
-              color = AdminBlueTint,
-              textColor = AdminBlueDark
-            )
-            HomeQuickPill(
-              label = "Pending Withdrawals: $pendingWithdrawalsCount",
-              color = if (pendingWithdrawalsCount > 0) AdminAmberTint else AdminSurfaceGrey,
-              textColor = if (pendingWithdrawalsCount > 0) AdminAmberWarning else AdminTextSecondary
-            )
-            HomeQuickPill(
-              label = "Distributed: ${formatCoins(totalDistributedCoins)}",
-              color = AdminGreenTint,
-              textColor = AdminGreenSuccess
-            )
           }
         }
       }
@@ -576,13 +545,15 @@ private fun HomeStatMiniCard(
         color = AdminTextDark,
         fontWeight = FontWeight.SemiBold
       )
-      Text(
-        text = subtitle,
-        style = MaterialTheme.typography.labelSmall,
-        color = AdminTextSecondary,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis
-      )
+      if (subtitle.isNotBlank()) {
+        Text(
+          text = subtitle,
+          style = MaterialTheme.typography.labelSmall,
+          color = AdminTextSecondary,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis
+        )
+      }
     }
   }
 }
@@ -770,23 +741,15 @@ fun AdminDedicatedPageHeader(
             modifier = Modifier.size(18.dp)
           )
         }
-        Column(modifier = Modifier.weight(1f)) {
-          Text(
-            text = sectionMeta.label,
-            style = MaterialTheme.typography.titleSmall,
-            color = AdminTextDark,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-          )
-          Text(
-            text = "TaskFlow • Authorized Administrator",
-            style = MaterialTheme.typography.labelSmall,
-            color = AdminTextMuted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-          )
-        }
+        Text(
+          text = sectionMeta.label,
+          style = MaterialTheme.typography.titleSmall,
+          color = AdminTextDark,
+          fontWeight = FontWeight.SemiBold,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f)
+        )
       }
 
       Spacer(modifier = Modifier.width(6.dp))
@@ -1018,19 +981,13 @@ fun AdminOverviewSection(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
           ) {
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = "Live Operational Metrics",
-                style = MaterialTheme.typography.titleMedium,
-                color = AdminTextDark,
-                fontWeight = FontWeight.SemiBold
-              )
-              Text(
-                text = "Real-time counts synchronized with Firebase Firestore",
-                style = MaterialTheme.typography.bodySmall,
-                color = AdminTextMuted
-              )
-            }
+            Text(
+              text = "Overview",
+              style = MaterialTheme.typography.titleMedium,
+              color = AdminTextDark,
+              fontWeight = FontWeight.SemiBold,
+              modifier = Modifier.weight(1f)
+            )
             Button(
               onClick = onCreateTaskClick,
               shape = RoundedCornerShape(10.dp),
@@ -1045,9 +1002,9 @@ fun AdminOverviewSection(
 
           Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OverviewMetricTile(
-              title = "Total Registered Users",
+              title = "Total Users",
               value = totalUsers.toString(),
-              subtitle = "All accounts",
+              subtitle = "",
               icon = Icons.Default.People,
               modifier = Modifier.weight(1f),
               onClick = { onNavigateTab(AdminTab.USERS) }
@@ -1055,7 +1012,7 @@ fun AdminOverviewSection(
             OverviewMetricTile(
               title = "Active Users",
               value = activeUsers.toString(),
-              subtitle = "Approved & active",
+              subtitle = "",
               icon = Icons.Default.CheckCircle,
               accentColor = AdminGreenSuccess,
               modifier = Modifier.weight(1f),
@@ -1067,7 +1024,7 @@ fun AdminOverviewSection(
             OverviewMetricTile(
               title = "Pending Users",
               value = pendingUsers.toString(),
-              subtitle = "Awaiting verification",
+              subtitle = "",
               icon = Icons.Default.HourglassEmpty,
               accentColor = AdminAmberWarning,
               modifier = Modifier.weight(1f),
@@ -1076,7 +1033,7 @@ fun AdminOverviewSection(
             OverviewMetricTile(
               title = "Suspended Users",
               value = suspendedUsers.toString(),
-              subtitle = "Restricted access",
+              subtitle = "",
               icon = Icons.Default.Block,
               accentColor = AdminRedDanger,
               modifier = Modifier.weight(1f),
@@ -1088,7 +1045,7 @@ fun AdminOverviewSection(
             OverviewMetricTile(
               title = "Total Tasks",
               value = totalTasks.toString(),
-              subtitle = "All created tasks",
+              subtitle = "",
               icon = Icons.Default.Checklist,
               modifier = Modifier.weight(1f),
               onClick = { onNavigateTab(AdminTab.TASKS) }
@@ -1096,7 +1053,7 @@ fun AdminOverviewSection(
             OverviewMetricTile(
               title = "Active Tasks",
               value = activeTasks.toString(),
-              subtitle = "Live for users",
+              subtitle = "",
               icon = Icons.Default.PlayCircleFilled,
               accentColor = AdminBluePrimary,
               modifier = Modifier.weight(1f),
@@ -1108,16 +1065,16 @@ fun AdminOverviewSection(
             OverviewMetricTile(
               title = "Completed Tasks",
               value = completedTasks.toString(),
-              subtitle = "Approved completions",
+              subtitle = "",
               icon = Icons.AutoMirrored.Filled.FactCheck,
               accentColor = AdminGreenSuccess,
               modifier = Modifier.weight(1f),
               onClick = { onNavigateTab(AdminTab.TASKS) }
             )
             OverviewMetricTile(
-              title = "Pending Submissions",
+              title = "Pending Proofs",
               value = pendingSubmissions.toString(),
-              subtitle = "Proofs to review",
+              subtitle = "",
               icon = Icons.Default.RateReview,
               accentColor = AdminAmberWarning,
               modifier = Modifier.weight(1f),
@@ -1129,7 +1086,7 @@ fun AdminOverviewSection(
             OverviewMetricTile(
               title = "Total Campaigns",
               value = totalCampaigns.toString(),
-              subtitle = "All campaigns",
+              subtitle = "",
               icon = Icons.Default.Campaign,
               modifier = Modifier.weight(1f),
               onClick = { onNavigateTab(AdminTab.CAMPAIGNS) }
@@ -1137,7 +1094,7 @@ fun AdminOverviewSection(
             OverviewMetricTile(
               title = "Active Campaigns",
               value = activeCampaigns.toString(),
-              subtitle = "Running now",
+              subtitle = "",
               icon = Icons.AutoMirrored.Filled.TrendingUp,
               accentColor = AdminBluePrimary,
               modifier = Modifier.weight(1f),
@@ -1149,14 +1106,14 @@ fun AdminOverviewSection(
             OverviewMetricTile(
               title = "Pending Withdrawals",
               value = pendingWithdrawals.toString(),
-              subtitle = "${withdrawalRequests.size} Total requests",
+              subtitle = "",
               icon = Icons.Default.AccountBalanceWallet,
               accentColor = if (pendingWithdrawals > 0) AdminAmberWarning else AdminBluePrimary,
               modifier = Modifier.weight(1f),
               onClick = { onNavigateTab(AdminTab.WITHDRAWALS) }
             )
             OverviewMetricTile(
-              title = "Total Coins Distributed",
+              title = "Coins Distributed",
               value = formatCoins(totalDistributedCoins),
               subtitle = formatRewardInr(totalDistributedCents),
               icon = Icons.Default.MonetizationOn,
@@ -1169,7 +1126,7 @@ fun AdminOverviewSection(
       }
     }
 
-    // 2. M. Financial Overview Card (Accurate Distinction of Budgets, Rewards, Liabilities & Withdrawals)
+    // 2. Financial Overview Card
     item {
       Card(
         modifier = Modifier.fillMaxWidth().testTag("admin_financial_overview_card"),
@@ -1182,40 +1139,35 @@ fun AdminOverviewSection(
           verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
           Text(
-            text = "Financial & Budget Overview",
+            text = "Financial Summary",
             style = MaterialTheme.typography.titleMedium,
             color = AdminTextDark,
             fontWeight = FontWeight.SemiBold
           )
-          Text(
-            text = "Conversion Standard: $COINS_PER_RUPEE Coins = ₹1.00 INR (All figures derived from live Firestore data)",
-            style = MaterialTheme.typography.bodySmall,
-            color = AdminTextMuted
-          )
           HorizontalDivider(color = AdminBorderColor)
           FinancialSummaryRow(
-            label = "Allocated Campaign Budgets",
+            label = "Allocated Budget",
             value = formatInrAndCoins(totalCampaignBudgetCents)
           )
           FinancialSummaryRow(
-            label = "Used Campaign Budget",
+            label = "Used Budget",
             value = formatInrAndCoins(usedCampaignBudgetCents)
           )
           FinancialSummaryRow(
-            label = "Remaining Campaign Budget",
+            label = "Remaining Budget",
             value = formatInrAndCoins(remainingCampaignBudgetCents)
           )
           FinancialSummaryRow(
-            label = "Total Rewards Distributed",
+            label = "Rewards Distributed",
             value = "${formatCoins(totalDistributedCoins)} (${formatRewardInr(totalDistributedCents)})"
           )
           FinancialSummaryRow(
-            label = "Pending Reward Liabilities ($pendingSubmissions Submissions)",
+            label = "Pending Liabilities ($pendingSubmissions)",
             value = "${formatCoins(pendingLiabilityCoins)} (${formatRewardInr(pendingLiabilityCents)})"
           )
           FinancialSummaryRow(
-            label = "Requested / Approved Withdrawals",
-            value = "${formatRewardInr(totalRequestedWithdrawalCents)} Req • ${formatRewardInr(approvedWithdrawalCents)} Appr"
+            label = "Withdrawals (Req / Appr)",
+            value = "${formatRewardInr(totalRequestedWithdrawalCents)} / ${formatRewardInr(approvedWithdrawalCents)}"
           )
         }
       }
@@ -1369,13 +1321,15 @@ internal fun OverviewMetricTile(
         maxLines = 1,
         overflow = TextOverflow.Ellipsis
       )
-      Text(
-        text = subtitle,
-        style = MaterialTheme.typography.labelSmall,
-        color = AdminTextMuted,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis
-      )
+      if (subtitle.isNotBlank()) {
+        Text(
+          text = subtitle,
+          style = MaterialTheme.typography.labelSmall,
+          color = AdminTextMuted,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis
+        )
+      }
     }
   }
 }
@@ -1476,45 +1430,7 @@ fun AdminCoinsRewardsSection(
       )
     }
 
-    // 1. Conversion Standard & Reward Rules Card
-    item {
-      Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = AdminBlueTint),
-        border = BorderStroke(1.dp, AdminBluePrimary.copy(alpha = 0.25f))
-      ) {
-        Column(
-          modifier = Modifier.fillMaxWidth().padding(16.dp),
-          verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-          ) {
-            Icon(
-              imageVector = Icons.Default.MonetizationOn,
-              contentDescription = null,
-              tint = AdminBluePrimary
-            )
-            Text(
-              text = "Coins & INR Conversion Standard",
-              style = MaterialTheme.typography.titleMedium,
-              fontWeight = FontWeight.SemiBold,
-              color = AdminTextDark
-            )
-          }
-          Text(
-            text = "125 Coins = ₹1.00 INR  •  1,250 Coins = ₹10.00 INR  •  12,500 Coins = ₹100.00 INR",
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = AdminBlueDark
-          )
-        }
-      }
-    }
-
-    // 2. Live Reward Ledger Summary
+    // 1. Live Reward Ledger Summary
     item {
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1527,7 +1443,7 @@ fun AdminCoinsRewardsSection(
             modifier = Modifier.weight(1f)
           )
           OverviewMetricTile(
-            title = "Active User Wallets",
+            title = "User Wallets",
             value = formatCoins(totalCurrentWalletCoins),
             subtitle = formatRewardInr(totalCurrentWalletCents),
             icon = Icons.Default.AccountBalanceWallet,
@@ -1537,17 +1453,17 @@ fun AdminCoinsRewardsSection(
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           OverviewMetricTile(
-            title = "Pending Approval Coins",
+            title = "Pending Coins",
             value = formatCoins(pendingLiabilityCoins),
-            subtitle = "${pendingSubmissions.size} Proofs in queue • ${formatRewardInr(pendingLiabilityCents)}",
+            subtitle = formatRewardInr(pendingLiabilityCents),
             icon = Icons.Default.HourglassEmpty,
             accentColor = AdminAmberWarning,
             modifier = Modifier.weight(1f)
           )
           OverviewMetricTile(
-            title = "Verified Reward Credits",
+            title = "Reward Credits",
             value = duplicateSafeCount.toString(),
-            subtitle = "Zero duplicate payouts",
+            subtitle = "",
             icon = Icons.Default.Shield,
             accentColor = AdminGreenSuccess,
             modifier = Modifier.weight(1f)
@@ -1556,7 +1472,7 @@ fun AdminCoinsRewardsSection(
       }
     }
 
-    // 3. User Coin Balances Leaderboard
+    // 2. User Coin Balances
     item {
       Card(
         modifier = Modifier.fillMaxWidth(),
@@ -1569,7 +1485,7 @@ fun AdminCoinsRewardsSection(
           verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
           Text(
-            text = "User Coin & Rupee Balances (${users.size})",
+            text = "User Balances (${users.size})",
             style = MaterialTheme.typography.titleMedium,
             color = AdminTextDark,
             fontWeight = FontWeight.SemiBold
@@ -1578,7 +1494,7 @@ fun AdminCoinsRewardsSection(
             remember(users) { users.sortedByDescending { it.getEffectiveBalanceCoins() } }
           if (sortedUsers.isEmpty()) {
             Text(
-              text = "No registered user accounts yet.",
+              text = "No users yet.",
               style = MaterialTheme.typography.bodySmall,
               color = AdminTextMuted
             )
@@ -1599,7 +1515,7 @@ fun AdminCoinsRewardsSection(
                     fontWeight = FontWeight.SemiBold
                   )
                   Text(
-                    text = "Completed Tasks: ${u.completedTasksCount} • Status: ${u.approvalStatus.uppercase(Locale.US)}",
+                    text = "Tasks: ${u.completedTasksCount} • ${u.approvalStatus.uppercase(Locale.US)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = AdminTextMuted
                   )
@@ -1618,10 +1534,10 @@ fun AdminCoinsRewardsSection(
       }
     }
 
-    // 4. Reward Transactions & Approval Records
+    // 3. Reward Transactions
     item {
       Text(
-        text = "Reward Transactions & Approval Ledger (${creditTransactions.size})",
+        text = "Reward Transactions (${creditTransactions.size})",
         style = MaterialTheme.typography.titleMedium,
         color = AdminTextDark,
         fontWeight = FontWeight.SemiBold
@@ -3026,19 +2942,12 @@ fun AdminVerificationFraudSection(
               contentDescription = null,
               tint = if (duplicateCount > 0) AdminAmberWarning else AdminBluePrimary
             )
-            Column {
-              Text(
-                text = "Verification & Fraud Control",
-                style = MaterialTheme.typography.titleSmall,
-                color = AdminTextDark,
-                fontWeight = FontWeight.SemiBold
-              )
-              Text(
-                text = "Proofs: $pendingCount Pending, $approvedCount Appr, $rejectedCount Rej • Users: ${pendingUsers.size} Pending",
-                style = MaterialTheme.typography.labelSmall,
-                color = AdminTextSecondary
-              )
-            }
+            Text(
+              text = "Verification",
+              style = MaterialTheme.typography.titleSmall,
+              color = AdminTextDark,
+              fontWeight = FontWeight.SemiBold
+            )
           }
         }
 
@@ -3270,15 +3179,10 @@ fun AdminAppSettingsSection(
           verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
           Text(
-            text = "Appearance & Theme Mode",
+            text = "Theme Mode",
             style = MaterialTheme.typography.titleMedium,
             color = AdminTextDark,
             fontWeight = FontWeight.SemiBold
-          )
-          Text(
-            text = "Select the active appearance mode for this device.",
-            style = MaterialTheme.typography.bodySmall,
-            color = AdminTextMuted
           )
           Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -3312,7 +3216,7 @@ fun AdminAppSettingsSection(
       }
     }
 
-    // 2. Reward, Task & Campaign Limit Configuration
+    // 2. Reward & Limit Rules
     item {
       Card(
         modifier = Modifier.fillMaxWidth(),
@@ -3325,18 +3229,17 @@ fun AdminAppSettingsSection(
           verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
           Text(
-            text = "Reward & Task/Campaign Limit Rules",
+            text = "Reward & Limit Rules",
             style = MaterialTheme.typography.titleMedium,
             color = AdminTextDark,
             fontWeight = FontWeight.SemiBold
           )
-          FinancialSummaryRow("Coin Conversion Standard", "$COINS_PER_RUPEE Coins = ₹1.00 INR")
-          FinancialSummaryRow("Daily Check-In Reward", "30-Day Schedule (25–1,000 Coins)")
-          FinancialSummaryRow("Watch Video & Earn", "63–125 Random Coins (2-Ad Flow)")
-          FinancialSummaryRow("Scratch & Win Cards", "1–100 Coins (1st Free, then 2 Ads • Max 50/day)")
-          FinancialSummaryRow("Spin & Earn Wheel", "10–150 Coins (Free 24h + Extra Spins)")
-          FinancialSummaryRow("Minimum Withdrawal Threshold", "25,000 Coins (₹200.00 INR)")
-          FinancialSummaryRow("Duplicate Credit Protection", "Active (Single-Credit Verified)")
+          FinancialSummaryRow("Conversion Rate", "$COINS_PER_RUPEE Coins = ₹1.00")
+          FinancialSummaryRow("Daily Check-In", "25–1,000 Coins (30 Days)")
+          FinancialSummaryRow("Watch & Earn", "63–125 Coins")
+          FinancialSummaryRow("Scratch Card", "1–100 Coins (Max 50/day)")
+          FinancialSummaryRow("Spin Wheel", "10–150 Coins")
+          FinancialSummaryRow("Min Withdrawal", "25,000 Coins (₹200.00)")
         }
       }
     }
@@ -3359,7 +3262,7 @@ fun AdminAppSettingsSection(
           ) {
             Icon(Icons.Default.Notifications, contentDescription = null, tint = AdminBluePrimary)
             Text(
-              text = "Notification Preferences",
+              text = "Notifications",
               style = MaterialTheme.typography.titleMedium,
               color = AdminTextDark,
               fontWeight = FontWeight.SemiBold
@@ -3370,19 +3273,13 @@ fun AdminAppSettingsSection(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
           ) {
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = "Alert on New Task Submissions",
-                style = MaterialTheme.typography.bodyMedium,
-                color = AdminTextDark,
-                fontWeight = FontWeight.SemiBold
-              )
-              Text(
-                text = "Highlight pending task proofs in Verification & Overview",
-                style = MaterialTheme.typography.bodySmall,
-                color = AdminTextMuted
-              )
-            }
+            Text(
+              text = "New Task Submissions",
+              style = MaterialTheme.typography.bodyMedium,
+              color = AdminTextDark,
+              fontWeight = FontWeight.SemiBold,
+              modifier = Modifier.weight(1f)
+            )
             Switch(
               checked = notifyOnNewSubmissions,
               onCheckedChange = {
@@ -3397,19 +3294,13 @@ fun AdminAppSettingsSection(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
           ) {
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = "Alert on New Withdrawal Requests",
-                style = MaterialTheme.typography.bodyMedium,
-                color = AdminTextDark,
-                fontWeight = FontWeight.SemiBold
-              )
-              Text(
-                text = "Show badge count on Withdrawals card when pending > 0",
-                style = MaterialTheme.typography.bodySmall,
-                color = AdminTextMuted
-              )
-            }
+            Text(
+              text = "New Withdrawal Requests",
+              style = MaterialTheme.typography.bodyMedium,
+              color = AdminTextDark,
+              fontWeight = FontWeight.SemiBold,
+              modifier = Modifier.weight(1f)
+            )
             Switch(
               checked = notifyOnWithdrawals,
               onCheckedChange = {
@@ -3436,22 +3327,16 @@ fun AdminAppSettingsSection(
           verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
           Text(
-            text = "Application Build & Remote Update",
+            text = "App Version & Updates",
             style = MaterialTheme.typography.titleMedium,
             color = AdminTextDark,
             fontWeight = FontWeight.SemiBold
           )
           Text(
-            text = "Package ID: ${BuildConfig.APPLICATION_ID}",
+            text = "Version: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
             style = MaterialTheme.typography.bodySmall,
             color = AdminTextSecondary
           )
-          Text(
-            text = "Version: ${BuildConfig.VERSION_NAME} (Code ${BuildConfig.VERSION_CODE})",
-            style = MaterialTheme.typography.bodySmall,
-            color = AdminTextSecondary
-          )
-          Spacer(modifier = Modifier.height(4.dp))
           OutlinedButton(
             onClick = onTriggerUpdateCheck,
             shape = RoundedCornerShape(10.dp),
@@ -3459,7 +3344,7 @@ fun AdminAppSettingsSection(
           ) {
             Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(modifier = Modifier.width(6.dp))
-            Text("Check for App Updates Now")
+            Text("Check for Updates")
           }
         }
       }
@@ -3483,14 +3368,14 @@ fun AdminAppSettingsSection(
           ) {
             Icon(Icons.Default.Security, contentDescription = null, tint = AdminBluePrimary)
             Text(
-              text = "Firebase & Zero-Trust Security Config",
+              text = "Firebase Security",
               style = MaterialTheme.typography.titleMedium,
               color = AdminTextDark,
               fontWeight = FontWeight.SemiBold
             )
           }
           Text(
-            text = "Project ID: taskflow-8852d\nFirestore Database ID: $databaseId",
+            text = "Project: taskflow-8852d • DB: $databaseId",
             style = MaterialTheme.typography.bodySmall,
             color = AdminTextSecondary
           )
@@ -3501,7 +3386,7 @@ fun AdminAppSettingsSection(
           ) {
             Icon(Icons.Default.Shield, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(modifier = Modifier.width(6.dp))
-            Text("Inspect Firebase Security Rules & Diagnostics")
+            Text("Security Diagnostics")
           }
         }
       }
