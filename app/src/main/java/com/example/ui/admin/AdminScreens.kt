@@ -2473,7 +2473,16 @@ private fun TaskEditorDialog(
   var selectedAssignee by remember {
     mutableStateOf(
       existingTask?.let { t ->
-        registeredUsers.firstOrNull { (it.userId.ifBlank { it.id }) == t.assignedUserId }
+        if (
+          t.assignedUserName.equals("All Approved Users", ignoreCase = true) ||
+            t.assignedUserId == "all_users" ||
+            t.assignedUserId.isBlank()
+        ) {
+          allUsersOption
+        } else {
+          registeredUsers.firstOrNull { (it.userId.ifBlank { it.id }) == t.assignedUserId }
+            ?: allUsersOption
+        }
       } ?: defaultAssignee ?: allUsersOption
     )
   }
@@ -3517,7 +3526,8 @@ fun CampaignCardItem(
         }
         Column {
           Text("Reward/Task", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-          Text(formatRewardInr(campaign.rewardPerTaskCents), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+          val rewardCoins = com.example.data.model.centsToCoins(campaign.rewardPerTaskCents)
+          Text("${com.example.data.model.formatCoins(rewardCoins)} (${formatRewardInr(campaign.rewardPerTaskCents)})", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
         }
         Column {
           Text("Quota (Rem: ${campaign.remainingQuota})", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -3595,18 +3605,45 @@ fun CampaignEditorDialog(
     taskLink: String
   ) -> Unit
 ) {
+  val context = LocalContext.current
   var title by remember { mutableStateOf(existingCampaign?.title ?: "") }
   var clientName by remember { mutableStateOf(existingCampaign?.clientName ?: "") }
   var description by remember { mutableStateOf(existingCampaign?.description ?: "") }
-  var budgetStr by remember { mutableStateOf((existingCampaign?.budgetCents ?: 50000L).toString()) }
+  var budgetStr by remember {
+    mutableStateOf(
+      (existingCampaign?.let { com.example.data.model.centsToCoins(it.budgetCents.coerceAtLeast(1L)) } ?: 62500L).toString()
+    )
+  }
   var targetStr by remember { mutableStateOf((existingCampaign?.targetSubmissions ?: 100L).toString()) }
-  var rewardStr by remember { mutableStateOf((existingCampaign?.rewardPerTaskCents ?: 500L).toString()) }
+  var rewardStr by remember {
+    mutableStateOf(
+      (existingCampaign?.let { com.example.data.model.centsToCoins(it.rewardPerTaskCents.coerceAtLeast(1L)) } ?: 500L).toString()
+    )
+  }
   var category by remember { mutableStateOf(existingCampaign?.category ?: "App Install") }
   var startDate by remember { mutableStateOf(existingCampaign?.startDate ?: "") }
   var endDate by remember { mutableStateOf(existingCampaign?.endDate ?: "") }
   var eligibilityRules by remember { mutableStateOf(existingCampaign?.eligibilityRules ?: "All Approved Users") }
   var appIconUrl by remember { mutableStateOf(existingCampaign?.appIconUrl ?: "") }
   var taskLink by remember { mutableStateOf(existingCampaign?.taskLink ?: "") }
+
+  val campaignIconGalleryLauncher =
+    rememberLauncherForActivityResult(
+      contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+      if (uri != null) {
+        val dataUri =
+          encodeGalleryImageAsDataUri(context, uri, maxDimensionPx = 192, initialQuality = 78)
+        appIconUrl = dataUri ?: uri.toString()
+      }
+    }
+
+  val normalizedCampaignLink = normalizeTaskUrl(taskLink)
+  val isCampaignLinkValid = normalizedCampaignLink.isBlank() || isValidTaskUrl(normalizedCampaignLink)
+  val isCampaignIconValid = appIconUrl.isBlank() || isValidImageUrlOrDataUri(appIconUrl)
+  val parsedBudgetCoins = (budgetStr.trim().toLongOrNull() ?: 0L).coerceAtLeast(2L)
+  val parsedRewardCoins = (rewardStr.trim().toLongOrNull() ?: 0L).coerceAtLeast(2L)
+  val isCampaignRewardValid = (rewardStr.trim().toLongOrNull() ?: 0L) >= 2L
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -3658,12 +3695,24 @@ fun CampaignEditorDialog(
             value = budgetStr,
             onValueChange = { budgetStr = it.filter { ch -> ch.isDigit() } },
             label = { Text("Total Budget (Coins)") },
+            supportingText = {
+              val budgetInrPaise = com.example.data.model.coinsToCents(parsedBudgetCoins)
+              Text("≈ ${formatRewardInr(budgetInrPaise)}")
+            },
             modifier = Modifier.weight(1f)
           )
           OutlinedTextField(
             value = rewardStr,
             onValueChange = { rewardStr = it.filter { ch -> ch.isDigit() } },
             label = { Text("Per Task (Coins)") },
+            isError = !isCampaignRewardValid,
+            supportingText = {
+              val rewardInrPaise = com.example.data.model.coinsToCents(parsedRewardCoins)
+              Text(
+                text = if (!isCampaignRewardValid) "Min 2 TF Coins" else "≈ ${formatRewardInr(rewardInrPaise)} (125 TF = ₹1)",
+                color = if (!isCampaignRewardValid) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+              )
+            },
             modifier = Modifier.weight(1f)
           )
         }
@@ -3703,8 +3752,6 @@ fun CampaignEditorDialog(
             modifier = Modifier.weight(1f)
           )
         }
-        val normalizedCampaignLink = normalizeTaskUrl(taskLink)
-        val isCampaignLinkValid = normalizedCampaignLink.isBlank() || isValidTaskUrl(normalizedCampaignLink)
         OutlinedTextField(
           value = taskLink,
           onValueChange = { taskLink = it },
@@ -3722,24 +3769,51 @@ fun CampaignEditorDialog(
           singleLine = true,
           modifier = Modifier.fillMaxWidth()
         )
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          OutlinedTextField(
+            value = if (appIconUrl.startsWith("data:image/")) "Uploaded from Gallery" else appIconUrl,
+            onValueChange = { if (!it.startsWith("Uploaded")) appIconUrl = it },
+            label = { Text("App Icon URL or Gallery (Optional)") },
+            placeholder = { Text("https://.../icon.png") },
+            isError = !isCampaignIconValid,
+            singleLine = true,
+            modifier = Modifier.weight(1f)
+          )
+          OutlinedButton(
+            onClick = {
+              campaignIconGalleryLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+              )
+            },
+            shape = RoundedCornerShape(8.dp)
+          ) {
+            Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(4.dp))
+            Text("Pick")
+          }
+        }
       }
     },
     confirmButton = {
-      val normalizedCampaignLink = normalizeTaskUrl(taskLink)
-      val isCampaignLinkValid = normalizedCampaignLink.isBlank() || isValidTaskUrl(normalizedCampaignLink)
       Button(
         onClick = {
-          val budget = budgetStr.toLongOrNull() ?: 50000L
-          val target = targetStr.toLongOrNull() ?: 100L
-          val reward = rewardStr.toLongOrNull() ?: 500L
+          val budgetCoins = (budgetStr.trim().toLongOrNull() ?: 62500L).coerceAtLeast(2L)
+          val target = (targetStr.trim().toLongOrNull() ?: 100L).coerceAtLeast(1L)
+          val rewardCoins = (rewardStr.trim().toLongOrNull() ?: 500L).coerceAtLeast(2L)
+          val budgetCents = com.example.data.model.coinsToCents(budgetCoins).coerceAtLeast(1L)
+          val rewardCents = com.example.data.model.coinsToCents(rewardCoins).coerceAtLeast(1L)
           onSave(
             title.trim(),
             clientName.trim(),
             description.trim(),
-            budget,
+            budgetCents,
             target,
             category,
-            reward,
+            rewardCents,
             startDate.trim(),
             endDate.trim(),
             eligibilityRules.trim().ifBlank { "All Approved Users" },
@@ -3747,7 +3821,12 @@ fun CampaignEditorDialog(
             normalizedCampaignLink
           )
         },
-        enabled = title.isNotBlank() && clientName.isNotBlank() && isCampaignLinkValid
+        enabled =
+          title.isNotBlank() &&
+            clientName.isNotBlank() &&
+            isCampaignLinkValid &&
+            isCampaignIconValid &&
+            isCampaignRewardValid
       ) {
         Text(if (existingCampaign == null) "Launch Campaign" else "Save Changes")
       }

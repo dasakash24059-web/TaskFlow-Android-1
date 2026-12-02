@@ -654,7 +654,7 @@ class FirebaseRewardCloudFunctionsClient(
             "Cloud Function createSpinSession did not return a valid segmentIndex."
           )
       val rewardCoins =
-        (dataMap["rewardCoins"] as? Number)?.toLong()?.takeIf { it > 0L }
+        (dataMap["rewardCoins"] as? Number)?.toLong()?.takeIf { it >= 0L }
           ?: throw IllegalStateException(
             "Cloud Function createSpinSession did not return valid rewardCoins."
           )
@@ -663,12 +663,14 @@ class FirebaseRewardCloudFunctionsClient(
           ?: throw IllegalStateException(
             "Cloud Function createSpinSession did not return usedFreeSpin."
           )
+      val isBadLuck = (dataMap["isBadLuck"] as? Boolean) ?: (rewardCoins <= 0L)
 
       SpinSessionOutcome(
         sessionId = sessionId,
         segmentIndex = segmentIndex,
         rewardCoins = rewardCoins,
-        usedFreeSpin = usedFreeSpin
+        usedFreeSpin = usedFreeSpin,
+        isBadLuck = isBadLuck
       )
     }
 
@@ -760,7 +762,7 @@ class FirebaseRewardCloudFunctionsClient(
       check(success) { "Spin reward claim was rejected by server." }
 
       val rewardCoins =
-        (dataMap["rewardCoins"] as? Number)?.toLong()?.takeIf { it > 0L }
+        (dataMap["rewardCoins"] as? Number)?.toLong()?.takeIf { it >= 0L }
           ?: throw IllegalStateException("Missing rewardCoins in claimSpinReward response.")
 
       claimedSpinSessionIds.add(cleanedSessionId)
@@ -1059,10 +1061,11 @@ class FirebaseRewardCloudFunctionsClient(
         "Cloud Function createScratchCardSession did not return a valid cardId."
       }
       val rewardCoins =
-        (dataMap["rewardCoins"] as? Number)?.toLong()?.takeIf { it in 1L..100L }
+        (dataMap["rewardCoins"] as? Number)?.toLong()?.takeIf { it in 0L..100L }
           ?: throw IllegalStateException(
             "Cloud Function createScratchCardSession did not return valid rewardCoins."
           )
+      val isBadLuck = (dataMap["isBadLuck"] as? Boolean) ?: (rewardCoins <= 0L)
       val scratchNumber = (dataMap["scratchNumber"] as? Number)?.toLong() ?: 1L
       val isFree = dataMap["isFree"] as? Boolean ?: false
       val dateKey = (dataMap["dateKey"] as? String)?.trim().orEmpty().ifEmpty { getTodayDateKey() }
@@ -1075,7 +1078,8 @@ class FirebaseRewardCloudFunctionsClient(
         rewardCoins = rewardCoins,
         isFree = isFree,
         status = "ACTIVE",
-        claimed = false
+        claimed = false,
+        isBadLuck = isBadLuck
       )
     } finally {
       inFlightScratchCreateKeys.remove(lockKey)
@@ -1113,7 +1117,7 @@ class FirebaseRewardCloudFunctionsClient(
       val success = dataMap["success"] as? Boolean ?: true
       check(success) { "Scratch Card reward claim was rejected by server." }
       val rewardCoins =
-        (dataMap["rewardCoins"] as? Number)?.toLong()?.takeIf { it in 1L..100L }
+        (dataMap["rewardCoins"] as? Number)?.toLong()?.takeIf { it in 0L..100L }
           ?: throw IllegalStateException(
             "Missing or invalid rewardCoins in claimScratchCardReward response."
           )
@@ -3152,7 +3156,13 @@ class TaskFlowRepository(
         adminUid
       }
     val resolvedAssigneeName =
-      if (resolvedAssigneeId == adminUid && (rawAssigneeId == "unassigned" || rawAssigneeId == "all_users" || rawAssigneeId != candidateAssigneeId)) {
+      if (
+        rawAssigneeId.isBlank() ||
+          rawAssigneeId == "unassigned" ||
+          rawAssigneeId == "all_users" ||
+          assignedUserName.trim().equals("All Approved Users", ignoreCase = true) ||
+          (resolvedAssigneeId == adminUid && rawAssigneeId != candidateAssigneeId)
+      ) {
         "All Approved Users"
       } else {
         assignedUserName.trim().ifEmpty { "All Approved Users" }
@@ -3328,7 +3338,32 @@ class TaskFlowRepository(
       if (candidateSnap != null && candidateSnap.exists()) {
         candidateAssigneeId
       } else {
-        previousAssigneeId.ifBlank { adminUid }
+        val prevSnap =
+          if (previousAssigneeId.isNotBlank()) {
+            runCatching { usersCollection.document(previousAssigneeId).get().await() }.getOrNull()
+          } else null
+        if (prevSnap != null && prevSnap.exists()) {
+          previousAssigneeId
+        } else {
+          val adminUserSnap = runCatching { usersCollection.document(adminUid).get().await() }.getOrNull()
+          if (adminUserSnap == null || !adminUserSnap.exists()) {
+            val adminEmail = authProvider().currentUser?.email?.trim().orEmpty().ifEmpty { BOOTSTRAPPED_ADMIN_EMAIL }
+            val adminName = authProvider().currentUser?.displayName?.trim().orEmpty().ifEmpty { "Admin" }
+            ensureUserProfile(uid = adminUid, email = adminEmail, displayName = adminName, emailVerified = true)
+          }
+          adminUid
+        }
+      }
+    val resolvedAssigneeName =
+      if (
+        rawAssigneeId == "unassigned" ||
+          rawAssigneeId == "all_users" ||
+          assignedUserName.trim().equals("All Approved Users", ignoreCase = true) ||
+          (resolvedAssigneeId == adminUid && rawAssigneeId != candidateAssigneeId)
+      ) {
+        "All Approved Users"
+      } else {
+        assignedUserName.trim().ifEmpty { "All Approved Users" }
       }
 
     val batch = firestore.batch()
@@ -3354,7 +3389,7 @@ class TaskFlowRepository(
         "endDate" to endDate.trim(),
         "eligibilityRules" to eligibilityRules.trim().ifEmpty { "All Approved Users" },
         "assignedUserId" to resolvedAssigneeId,
-        "assignedUserName" to assignedUserName.trim().ifEmpty { "All Approved Users" },
+        "assignedUserName" to resolvedAssigneeName,
         "assignedUserEmail" to assignedUserEmail.trim().ifEmpty { "user@taskflow.app" },
         "steps" to steps.map { mapOf(
           "stepNumber" to it.stepNumber,
@@ -3522,8 +3557,14 @@ class TaskFlowRepository(
     val latestRewardCoins =
       latestTaskSnap.getLong("rewardCoins")?.takeIf { it > 0L } ?: centsToCoins(latestRewardCents)
 
+    val latestAssignedUserName =
+      (latestTaskSnap.getString("assignedUserName") ?: task.assignedUserName).trim()
+    val isGlobalAllUsersTask =
+      latestAssignedUserName.equals("All Approved Users", ignoreCase = true) ||
+        task.assignedUserName.trim().equals("All Approved Users", ignoreCase = true)
     val isSingleAssigneePrivateTask =
-      task.assignedUserId == uid || (latestTaskSnap.getString("assignedUserId") == uid)
+      !isGlobalAllUsersTask &&
+        (task.assignedUserId == uid || (latestTaskSnap.getString("assignedUserId") == uid))
 
     // Compute unique submissionId for multi-user isolation.
     // For pre-assigned 1:1 private tasks, preserves legacy document ID; for pooled campaign tasks, uses composite ${task.id}_$uid
@@ -5249,24 +5290,7 @@ class TaskFlowRepository(
 
   suspend fun createSpinSessionWithOutcome(userId: String): Result<SpinSessionOutcome> = runCatching {
     require(userId.isNotBlank()) { "User authentication is required." }
-    try {
-      rewardFunctionsClient.createSpinSessionWithOutcome(userId)
-    } catch (e: CancellationException) {
-      throw e
-    } catch (e: Throwable) {
-      if (isCallableUndeployedError(e)) {
-        val segIdx = kotlin.random.Random.nextInt(SpinWheelConstants.SEGMENTS_COINS.size)
-        val rewardCoins = SpinWheelConstants.SEGMENTS_COINS[segIdx]
-        SpinSessionOutcome(
-          sessionId = "${SPARK_PLAYBACK_SESSION_PREFIX}spin_${UUID.randomUUID().toString().replace("-", "")}",
-          segmentIndex = segIdx,
-          rewardCoins = rewardCoins,
-          usedFreeSpin = true
-        )
-      } else {
-        throw e
-      }
-    }
+    rewardFunctionsClient.createSpinSessionWithOutcome(userId)
   }
 
   suspend fun createExtraSpinUnlockSession(userId: String): Result<String> = runCatching {
@@ -5515,20 +5539,28 @@ class TaskFlowRepository(
     campRef.update(updates).await()
 
     val linkedTaskId = snap.getString("linkedTaskId").orEmpty().trim()
+    val resolvedCoins = centsToCoins(rewardPerTaskCents.coerceAtLeast(1L)).coerceAtLeast(2L)
+    val resolvedCents = coinsToCents(resolvedCoins).coerceAtLeast(1L)
     if (linkedTaskId.isNotEmpty()) {
       runCatching {
         val taskRef = tasksCollection.document(linkedTaskId)
         val taskSnap = taskRef.get().await()
         if (taskSnap.exists() && (taskSnap.getString("status") ?: TaskStatus.PENDING) == TaskStatus.PENDING) {
-          val resolvedCoins = centsToCoins(rewardPerTaskCents.coerceAtLeast(1L)).coerceAtLeast(2L)
-          taskRef.update(
+          val taskAssigneeId =
+            taskSnap.getString("assignedUserId").orEmpty().trim().ifEmpty {
+              authProvider().currentUser?.uid.orEmpty()
+            }
+          val taskBatch = firestore.batch()
+          taskBatch.update(
+            taskRef,
             mapOf(
               "title" to cleanedTitle,
+              "appName" to cleanedClient,
               "description" to cleanedDesc.ifEmpty { "Complete the $cleanedTitle partner campaign." },
               "appIconUrl" to cleanedIcon,
               "taskLink" to cleanedLink,
               "category" to category.trim().ifEmpty { "App Install" },
-              "rewardCents" to rewardPerTaskCents.coerceAtLeast(1L),
+              "rewardCents" to resolvedCents,
               "rewardCoins" to resolvedCoins,
               "targetSubmissions" to targetSubmissions.coerceAtLeast(0L),
               "startDate" to startDate.trim(),
@@ -5536,7 +5568,67 @@ class TaskFlowRepository(
               "eligibilityRules" to eligibilityRules.trim().ifEmpty { "All Approved Users" },
               "updatedAt" to FieldValue.serverTimestamp()
             )
-          ).await()
+          )
+          if (taskAssigneeId.isNotEmpty()) {
+            taskBatch.update(
+              usersCollection.document(taskAssigneeId),
+              mapOf(
+                "assignedTaskId" to linkedTaskId,
+                "updatedAt" to FieldValue.serverTimestamp()
+              )
+            )
+          }
+          taskBatch.commit().await()
+        } else if (!taskSnap.exists()) {
+          createTask(
+            title = cleanedTitle,
+            description = cleanedDesc.ifEmpty { "Complete the $cleanedTitle partner campaign and submit screenshot proof." },
+            category = category.trim().ifEmpty { "App Install" },
+            rewardCents = resolvedCents,
+            assignedUserId = "all_users",
+            assignedUserName = "All Approved Users",
+            assignedUserEmail = authProvider().currentUser?.email.orEmpty().ifBlank { BOOTSTRAPPED_ADMIN_EMAIL },
+            instructions = cleanedDesc.ifEmpty { "Open the campaign link, complete the required action, and upload screenshot proof." },
+            taskLink = cleanedLink,
+            appName = cleanedClient,
+            appIconUrl = cleanedIcon,
+            requiredProof = "Upload a clear screenshot showing completion of $cleanedTitle.",
+            targetSubmissions = targetSubmissions.coerceAtLeast(0L),
+            startDate = startDate.trim(),
+            endDate = endDate.trim(),
+            eligibilityRules = eligibilityRules.trim().ifEmpty { "All Approved Users" },
+            campaignId = campaignId,
+            isActive = nextStatus.equals("ACTIVE", ignoreCase = true),
+            rewardCoins = resolvedCoins
+          ).onSuccess { newTaskId ->
+            linkCampaignToTask(campaignId, newTaskId)
+          }
+        }
+      }
+    } else {
+      runCatching {
+        createTask(
+          title = cleanedTitle,
+          description = cleanedDesc.ifEmpty { "Complete the $cleanedTitle partner campaign and submit screenshot proof." },
+          category = category.trim().ifEmpty { "App Install" },
+          rewardCents = resolvedCents,
+          assignedUserId = "all_users",
+          assignedUserName = "All Approved Users",
+          assignedUserEmail = authProvider().currentUser?.email.orEmpty().ifBlank { BOOTSTRAPPED_ADMIN_EMAIL },
+          instructions = cleanedDesc.ifEmpty { "Open the campaign link, complete the required action, and upload screenshot proof." },
+          taskLink = cleanedLink,
+          appName = cleanedClient,
+          appIconUrl = cleanedIcon,
+          requiredProof = "Upload a clear screenshot showing completion of $cleanedTitle.",
+          targetSubmissions = targetSubmissions.coerceAtLeast(0L),
+          startDate = startDate.trim(),
+          endDate = endDate.trim(),
+          eligibilityRules = eligibilityRules.trim().ifEmpty { "All Approved Users" },
+          campaignId = campaignId,
+          isActive = nextStatus.equals("ACTIVE", ignoreCase = true),
+          rewardCoins = resolvedCoins
+        ).onSuccess { newTaskId ->
+          linkCampaignToTask(campaignId, newTaskId)
         }
       }
     }
@@ -6614,61 +6706,7 @@ class TaskFlowRepository(
   suspend fun getOrCreateActiveScratchCard(userId: String): ScratchCardSession {
     val uid = userId.trim().ifEmpty { authenticatedUidProvider()?.trim().orEmpty() }
     check(uid.isNotBlank()) { "Please sign in to scratch cards." }
-    return try {
-      rewardFunctionsClient.createScratchCardSession()
-    } catch (e: CancellationException) {
-      throw e
-    } catch (e: Throwable) {
-      if (!isCallableUndeployedError(e)) {
-        throw e
-      }
-      val today = getTodayDateKey()
-      val currentDaily = recordScratchAdWatched(uid)
-      if (currentDaily.activeCardId.isNotBlank() && !currentDaily.activeCardIsClaimed) {
-        return ScratchCardSession(
-          id = currentDaily.activeCardId,
-          cardId = currentDaily.activeCardId,
-          userId = uid,
-          dateKey = today,
-          scratchNumber = (currentDaily.scratchesCompletedToday + 1L).coerceAtLeast(1L),
-          rewardCoins = currentDaily.activeCardRewardCoins.takeIf { it > 0L }
-            ?: ScratchCardConstants.calculateScratchReward(0L),
-          isFree = !currentDaily.hasUsedFreeScratchToday,
-          status = if (currentDaily.activeCardIsScratched) "SCRATCHED" else "ACTIVE",
-          claimed = false
-        )
-      }
-      check(currentDaily.canScratchNow) {
-        "You must watch ${ScratchCardConstants.ADS_REQUIRED_PER_SCRATCH} rewarded videos to unlock your next Scratch Card."
-      }
-      val isFreeCard = !currentDaily.hasUsedFreeScratchToday
-      val nextUnlockedCount =
-        if (isFreeCard) currentDaily.unlockedScratchesCount
-        else (currentDaily.unlockedScratchesCount - 1L).coerceAtLeast(0L)
-      val cardId = "${SPARK_PLAYBACK_SESSION_PREFIX}scratch_card_${UUID.randomUUID().toString().replace("-", "")}"
-      val rewardCoins = ScratchCardConstants.calculateScratchReward(0L)
-      val updatedState = currentDaily.copy(
-        dateKey = today,
-        hasUsedFreeScratchToday = true,
-        unlockedScratchesCount = nextUnlockedCount,
-        activeCardId = cardId,
-        activeCardRewardCoins = rewardCoins,
-        activeCardIsScratched = false,
-        activeCardIsClaimed = false
-      )
-      saveSparkLocalScratchDailyState(uid, today, updatedState)
-      ScratchCardSession(
-        id = cardId,
-        cardId = cardId,
-        userId = uid,
-        dateKey = today,
-        scratchNumber = (currentDaily.scratchesCompletedToday + 1L).coerceAtLeast(1L),
-        rewardCoins = rewardCoins,
-        isFree = isFreeCard,
-        status = "ACTIVE",
-        claimed = false
-      )
-    }
+    return rewardFunctionsClient.createScratchCardSession()
   }
 
   suspend fun createScratchCardAdSession(userId: String): Result<String> = runCatching {
@@ -6696,19 +6734,6 @@ class TaskFlowRepository(
     require(uid.isNotBlank()) { "User authentication is required." }
     require(sessionId.isNotBlank()) { "Valid reward session ID is required." }
     if (isSparkPlaybackCorrelationId(sessionId)) {
-      val today = getTodayDateKey()
-      val currentDaily = getSparkLocalScratchDailyState(uid, today) ?: ScratchDailyState(dateKey = today)
-      val nextAds = currentDaily.adsWatchedForNextScratch + 1L
-      val newlyUnlocked = nextAds >= ScratchCardConstants.ADS_REQUIRED_PER_SCRATCH
-      val updatedDaily = currentDaily.copy(
-        dateKey = today,
-        hasUsedFreeScratchToday = true,
-        adsWatchedForNextScratch = if (newlyUnlocked) 0L else nextAds,
-        unlockedScratchesCount =
-          if (newlyUnlocked) currentDaily.unlockedScratchesCount + 1L
-          else currentDaily.unlockedScratchesCount
-      )
-      saveSparkLocalScratchDailyState(uid, today, updatedDaily)
       throw IllegalStateException(SPARK_AD_PLAYBACK_COMPLETED_NO_CREDIT_MESSAGE)
     }
 
@@ -6768,19 +6793,7 @@ class TaskFlowRepository(
     val cleanCardId = cardId.trim()
     check(cleanCardId.isNotBlank()) { "Invalid scratch card." }
     if (isSparkPlaybackCorrelationId(cleanCardId)) {
-      val today = getTodayDateKey()
-      val currentDaily = getSparkLocalScratchDailyState(uid, today) ?: ScratchDailyState(dateKey = today)
-      val updatedDaily = currentDaily.copy(
-        dateKey = today,
-        scratchesCompletedToday = (currentDaily.scratchesCompletedToday + 1L)
-          .coerceAtMost(ScratchCardConstants.MAX_DAILY_SCRATCHES),
-        hasUsedFreeScratchToday = true,
-        activeCardId = "",
-        activeCardRewardCoins = 0L,
-        activeCardIsScratched = false,
-        activeCardIsClaimed = true
-      )
-      saveSparkLocalScratchDailyState(uid, today, updatedDaily)
+      throw IllegalStateException(SPARK_AD_PLAYBACK_COMPLETED_NO_CREDIT_MESSAGE)
     }
     return rewardFunctionsClient.claimScratchCardReward(cleanCardId)
   }
@@ -7061,7 +7074,8 @@ class TaskFlowRepository(
         val linkedTask =
           camp.linkedTaskId.trim().takeIf { it.isNotEmpty() }?.let { activeTasksById[it] }
             ?: activeTasksById.values.firstOrNull { t ->
-              t.title.equals(camp.title, ignoreCase = true) ||
+              (t.campaignId.isNotBlank() && t.campaignId == camp.id) ||
+                t.title.equals(camp.title, ignoreCase = true) ||
                 (camp.taskLink.isNotBlank() && t.taskLink == camp.taskLink)
             }
         val resolvedTaskId = linkedTask?.id?.trim().orEmpty().ifEmpty { camp.linkedTaskId.trim() }

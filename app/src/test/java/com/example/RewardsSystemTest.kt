@@ -2001,7 +2001,224 @@ class RewardsSystemTest {
       .performScrollToNode(hasTestTag("admin_manual_bonus_section"))
     composeTestRule.onNodeWithTag("admin_manual_bonus_section").assertIsDisplayed()
   }
+
+  // =========================================================================
+  // PHASE 1–8: EARNING SYSTEM RESTORATION + 30% BAD LUCK FEATURE TESTS
+  // =========================================================================
+  @Test
+  fun phase1_scratchCard_30PercentBadLuck_and_70PercentThreeTierRewardDistribution() {
+    val rng = java.util.Random(20261202L)
+    val trials = 10_000
+    var badLuckCount = 0
+    var tier1Count = 0 // 1-10 TF
+    var tier2Count = 0 // 11-40 TF
+    var tier3Count = 0 // 41-100 TF
+
+    repeat(trials) {
+      val coins =
+        ScratchCardConstants.calculateScratchOutcomeWithBadLuck(
+          completedTasksCount = 0L,
+          outcomeRoll = rng.nextDouble(),
+          tierRoll = rng.nextDouble(),
+          valueRoll = rng.nextDouble()
+        )
+      when {
+        coins == 0L -> badLuckCount++
+        coins in 1L..10L -> tier1Count++
+        coins in 11L..40L -> tier2Count++
+        coins in 41L..100L -> tier3Count++
+        else -> fail("Unexpected scratch outcome $coins outside 0..100")
+      }
+    }
+
+    val badLuckRatio = badLuckCount.toDouble() / trials
+    val winTotal = (tier1Count + tier2Count + tier3Count).coerceAtLeast(1)
+    val tier1WithinWin = tier1Count.toDouble() / winTotal
+    val tier2WithinWin = tier2Count.toDouble() / winTotal
+    val tier3WithinWin = tier3Count.toDouble() / winTotal
+
+    assertTrue("Expected ~30% Bad Luck, got $badLuckRatio", badLuckRatio in 0.27..0.33)
+    assertTrue("Expected ~50% of winning pool in 1-10 TF, got $tier1WithinWin", tier1WithinWin in 0.45..0.55)
+    assertTrue("Expected ~40% of winning pool in 11-40 TF, got $tier2WithinWin", tier2WithinWin in 0.35..0.45)
+    assertTrue("Expected ~10% of winning pool in 41-100 TF, got $tier3WithinWin", tier3WithinWin in 0.06..0.14)
+  }
+
+  @Test
+  @Config(sdk = [33], qualifiers = "w393dp-h851dp-xxhdpi")
+  fun phase1_scratchCardScreen_badLuckZeroCoins_showsBadLuckDialog_andTryAgainButton() {
+    var tryAgainClicked = false
+    val badLuckSession =
+      ScratchCardSession(
+        cardId = "card_bad_luck_01",
+        userId = "user_1",
+        scratchNumber = 1L,
+        rewardCoins = 0L,
+        isBadLuck = true,
+        dateKey = "2026-12-02",
+        isFree = true,
+        claimed = false
+      )
+
+    composeTestRule.setContent {
+      TaskFlowTheme {
+        ScratchCardScreen(
+          uiState =
+            ScratchCardUiState(
+              isLoading = false,
+              activeSession = badLuckSession,
+              isScratched = true,
+              revealedCoins = 0L,
+              isBadLuck = true,
+              showBadLuckDialog = true,
+              showCongratulations = false,
+              dailyState =
+                ScratchDailyState(
+                  scratchesCompletedToday = 0L,
+                  hasUsedFreeScratchToday = true
+                )
+            ),
+          onBack = {},
+          onWatchAd = {},
+          onScratchRevealed = {},
+          onClaimReward = {},
+          onDismissCongratulations = {},
+          onDismissBadLuck = { tryAgainClicked = true }
+        )
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("scratch_bad_luck_dialog").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("scratch_bad_luck_title").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("scratch_bad_luck_zero_coins_text").assertIsDisplayed()
+    composeTestRule
+      .onNodeWithTag("scratch_bad_luck_try_again_button")
+      .assertIsDisplayed()
+      .performClick()
+    assertTrue("Tapping Try Again on Bad Luck Scratch Card must invoke onDismissBadLuck", tryAgainClicked)
+  }
+
+  @Test
+  fun phase2_spinWheel_has10Segments_includingBadLuckSegment_and30PercentBadLuckProbability() {
+    assertEquals(
+      listOf(5L, 10L, 20L, 30L, 40L, 50L, 100L, 125L, 500L, 0L),
+      com.example.data.model.SpinWheelConstants.SEGMENTS_COINS
+    )
+    assertEquals(10, com.example.ui.user.PRIZES.size)
+    assertEquals(
+      com.example.data.model.SpinWheelConstants.SEGMENTS_COINS,
+      com.example.ui.user.PRIZES.map { it.coins }
+    )
+    val badLuckPrize =
+      com.example.ui.user.PRIZES[com.example.data.model.SpinWheelConstants.BAD_LUCK_SEGMENT_INDEX]
+    assertTrue("Segment index 9 must be marked as Bad Luck on the wheel", badLuckPrize.isBadLuck)
+    assertEquals(0L, badLuckPrize.coins)
+    assertEquals("BAD LUCK", badLuckPrize.label)
+
+    // Verify 30% Bad Luck weight (30/100) and 70% combined coin weights (70/100)
+    assertEquals(100, com.example.data.model.SpinWheelConstants.SEGMENT_WEIGHTS.sum())
+    assertEquals(
+      30,
+      com.example.data.model.SpinWheelConstants.SEGMENT_WEIGHTS[
+        com.example.data.model.SpinWheelConstants.BAD_LUCK_SEGMENT_INDEX
+      ]
+    )
+
+    val rng = java.util.Random(20261202L)
+    val trials = 10_000
+    var badLuckHits = 0
+    val coinHits = IntArray(9)
+    repeat(trials) {
+      val idx =
+        com.example.data.model.SpinWheelConstants.pickWeightedSpinSegmentIndex(rng.nextDouble())
+      if (idx == com.example.data.model.SpinWheelConstants.BAD_LUCK_SEGMENT_INDEX) {
+        badLuckHits++
+      } else {
+        coinHits[idx]++
+      }
+    }
+    val badLuckRatio = badLuckHits.toDouble() / trials
+    assertTrue("Expected ~30% Bad Luck segment selection, got $badLuckRatio", badLuckRatio in 0.27..0.33)
+    assertTrue("All 9 coin segments (5..500 TF) must be reachable", coinHits.all { it > 0 })
+
+    // Verify wheel rotation target calculation works accurately for all 10 segments (0..9)
+    for (segmentIdx in 0 until com.example.ui.user.PRIZES.size) {
+      val targetDeg =
+        com.example.ui.user.calculateTargetWheelRotation(
+          currentRotation = 0f,
+          segmentIndex = segmentIdx,
+          segmentCount = com.example.ui.user.PRIZES.size
+        )
+      val sweep = 360f / com.example.ui.user.PRIZES.size
+      val centerAtStop = ((segmentIdx * sweep + sweep / 2f) + targetDeg) % 360f
+      assertEquals(270f, centerAtStop, 0.01f)
+    }
+  }
+
+  @Test
+  @Config(sdk = [33], qualifiers = "w393dp-h851dp-xxhdpi")
+  fun phase2_spinAndEarnScreen_stopsOnBadLuckSegment_showsBadLuckDialog_andAwardsZeroCoins() {
+    var badLuckDismissed = false
+    composeTestRule.setContent {
+      TaskFlowTheme {
+        com.example.ui.user.SpinAndEarnScreen(
+          onBack = {},
+          spinState =
+            com.example.data.model.SpinEarnUiState(
+              freeSpinAvailable = false,
+              freeSpinNextAvailableAtMillis = System.currentTimeMillis() + 3_600_000L,
+              activeSessionId = "spin_bad_luck_session_9",
+              selectedSegmentIndex =
+                com.example.data.model.SpinWheelConstants.BAD_LUCK_SEGMENT_INDEX,
+              selectedRewardCoins = 0L,
+              isSpinning = false,
+              isReadyToClaim = false,
+              isBadLuckResult = true
+            ),
+          onDismissBadLuck = { badLuckDismissed = true }
+        )
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("spin_bad_luck_dialog").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("spin_bad_luck_title").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("spin_bad_luck_zero_coins_text").assertIsDisplayed()
+    composeTestRule
+      .onNodeWithTag("spin_bad_luck_try_again_button")
+      .assertIsDisplayed()
+      .performClick()
+    assertTrue("Tapping Try Again on Spin Bad Luck dialog must invoke onDismissBadLuck", badLuckDismissed)
+  }
+
+  @Test
+  fun phase3_and_phase4_dailyCheckIn30DaySchedule_and_watchEarn25PerDayLimitConstants() {
+    val expectedSchedule =
+      listOf(
+        25L, 35L, 50L, 60L, 75L, 85L, 100L, 110L, 125L, 150L,
+        160L, 175L, 185L, 200L, 210L, 225L, 250L, 260L, 275L, 285L,
+        300L, 325L, 350L, 375L, 400L, 425L, 450L, 500L, 750L, 1000L
+      )
+    assertEquals(30, com.example.data.model.DailyCheckInConstants.REWARDS_COINS.size)
+    assertEquals(expectedSchedule, com.example.data.model.DailyCheckInConstants.REWARDS_COINS)
+    for (day in 1..30) {
+      assertEquals(
+        expectedSchedule[day - 1],
+        com.example.data.model.DailyCheckInConstants.getRewardCoinsForDay(day)
+      )
+    }
+
+    assertEquals(50L, ScratchCardConstants.MAX_DAILY_SCRATCHES)
+    assertEquals(2, ScratchCardConstants.ADS_REQUIRED_PER_SCRATCH)
+    assertEquals(50, com.example.data.model.SpinWheelConstants.MAX_DAILY_SPINS)
+    assertEquals(2, com.example.data.model.SpinWheelConstants.EXTRA_SPIN_REQUIRED_VIDEOS)
+    assertEquals(
+      24L * 60L * 60L * 1000L,
+      com.example.data.model.SpinWheelConstants.FREE_SPIN_COOLDOWN_MS
+    )
+  }
 }
+
 
 
 

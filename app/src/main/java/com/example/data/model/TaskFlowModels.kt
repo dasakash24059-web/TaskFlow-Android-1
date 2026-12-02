@@ -832,16 +832,38 @@ data class WatchEarnUiState(
 }
 
 object SpinWheelConstants {
-  val SEGMENTS_COINS = listOf(10L, 20L, 30L, 40L, 50L, 100L, 125L, 150L)
+  // 10 Wheel Segments: 9 Coin Reward Segments + 1 BAD LUCK (0 TF) Segment
+  // Overall probability: 30% BAD LUCK (weight 30) and 70% Coin Rewards (weights sum to 70)
+  val SEGMENTS_COINS = listOf(5L, 10L, 20L, 30L, 40L, 50L, 100L, 125L, 500L, 0L)
+  val SEGMENT_WEIGHTS = listOf(14, 13, 12, 10, 8, 6, 4, 2, 1, 30)
+  const val BAD_LUCK_SEGMENT_INDEX = 9
+  const val BAD_LUCK_PROBABILITY = 0.30
+  const val REWARD_PROBABILITY = 0.70
   const val FREE_SPIN_COOLDOWN_MS = 24L * 60L * 60L * 1000L
   const val EXTRA_SPIN_REQUIRED_VIDEOS = 2
+  const val MAX_DAILY_SPINS = 50
+
+  fun pickWeightedSpinSegmentIndex(
+    randomRoll: Double = java.util.concurrent.ThreadLocalRandom.current().nextDouble()
+  ): Int {
+    val totalWeight = SEGMENT_WEIGHTS.sum()
+    val bounded = randomRoll.coerceIn(0.0, 0.999999999999)
+    val target = (bounded * totalWeight).toInt()
+    var cumulative = 0
+    for (i in SEGMENT_WEIGHTS.indices) {
+      cumulative += SEGMENT_WEIGHTS[i]
+      if (target < cumulative) return i
+    }
+    return 0
+  }
 }
 
 data class SpinSessionOutcome(
   val sessionId: String,
   val segmentIndex: Int,
   val rewardCoins: Long,
-  val usedFreeSpin: Boolean = false
+  val usedFreeSpin: Boolean = false,
+  val isBadLuck: Boolean = rewardCoins <= 0L
 )
 
 data class SpinEarnUiState(
@@ -853,6 +875,7 @@ data class SpinEarnUiState(
   val activeSessionId: String = "",
   val selectedSegmentIndex: Int? = null,
   val selectedRewardCoins: Long? = null,
+  val isBadLuckResult: Boolean = false,
   val freeSpinAvailable: Boolean = true,
   val freeSpinNextAvailableAtMillis: Long = 0L,
   val extraSpinVideosWatched: Int = 0,
@@ -868,21 +891,30 @@ data class SpinEarnUiState(
 )
 
 object ScratchCardConstants {
+  const val BAD_LUCK_COINS = 0L
   const val MIN_REWARD_COINS = 1L
   const val MAX_REWARD_COINS = 100L
+  const val TIER_1_MAX_COINS = 10L
+  const val TIER_2_MIN_COINS = 11L
   const val TIER_LOW_MAX_COINS = 40L
   const val TIER_HIGH_MIN_COINS = 41L
-  const val LOW_TIER_PROBABILITY = 0.90
-  const val HIGH_TIER_PROBABILITY = 0.10
+  const val BAD_LUCK_PROBABILITY = 0.30
+  const val REWARD_PROBABILITY = 0.70
+  const val TIER_1_PROBABILITY_WITHIN_REWARD = 0.50 // 50% of winning outcomes: 1–10 TF
+  const val TIER_2_PROBABILITY_WITHIN_REWARD = 0.40 // 40% of winning outcomes: 11–40 TF
+  const val LOW_TIER_PROBABILITY = 0.90             // 50% + 40% = 90% in 1–40 TF
+  const val HIGH_TIER_PROBABILITY = 0.10            // 10% of winning outcomes: 41–100 TF
   const val ADS_REQUIRED_PER_SCRATCH = 2
   const val MAX_DAILY_SCRATCHES = 50L
   const val REWARDED_PLACEMENT_ID = "BP_Rewarded_Android"
   const val GAME_ID = "800430673"
 
   /**
-   * Generates a reward between 1 and 100 coins with:
-   * - 90% probability: 1–40 coins
-   * - 10% probability: 41–100 coins
+   * Generates a winning reward between 1 and 100 TF Coins (within the 70% winning pool):
+   * - 50% probability (roll < 0.50): 1–10 TF Coins
+   * - 40% probability (0.50 <= roll < 0.90): 11–40 TF Coins
+   *   (Combined 90% probability in 1–40 TF Coins)
+   * - 10% probability (roll >= 0.90): 41–100 TF Coins
    * - Legitimate user activity (completedTasksCount) provides subtle positive weighting without predictability.
    */
   fun calculateScratchReward(
@@ -890,18 +922,52 @@ object ScratchCardConstants {
     randomRoll: Double = java.util.concurrent.ThreadLocalRandom.current().nextDouble(),
     randomValue: Double = java.util.concurrent.ThreadLocalRandom.current().nextDouble()
   ): Long {
-    val isHighTier = randomRoll >= LOW_TIER_PROBABILITY
-    return if (isHighTier) {
-      val taskBoost = (completedTasksCount.coerceIn(0L, 25L) * 1.5).toLong()
-      val baseMin = (TIER_HIGH_MIN_COINS + taskBoost).coerceAtMost(80L)
-      val spread = (MAX_REWARD_COINS - baseMin + 1L).coerceAtLeast(1L)
-      (baseMin + (randomValue * spread).toLong()).coerceIn(TIER_HIGH_MIN_COINS, MAX_REWARD_COINS)
-    } else {
-      val taskBoost = (completedTasksCount.coerceIn(0L, 20L) / 2L)
-      val baseMin = (MIN_REWARD_COINS + taskBoost).coerceAtMost(20L)
-      val spread = (TIER_LOW_MAX_COINS - baseMin + 1L).coerceAtLeast(1L)
-      (baseMin + (randomValue * spread).toLong()).coerceIn(MIN_REWARD_COINS, TIER_LOW_MAX_COINS)
+    val boundedRoll = randomRoll.coerceIn(0.0, 0.999999999999)
+    val boundedVal = randomValue.coerceIn(0.0, 0.999999999999)
+    return when {
+      boundedRoll >= LOW_TIER_PROBABILITY -> {
+        // 10% of winning pool: 41–100 TF Coins
+        val taskBoost = (completedTasksCount.coerceIn(0L, 25L) * 1.5).toLong()
+        val baseMin = (TIER_HIGH_MIN_COINS + taskBoost).coerceAtMost(80L)
+        val spread = (MAX_REWARD_COINS - baseMin + 1L).coerceAtLeast(1L)
+        (baseMin + (boundedVal * spread).toLong()).coerceIn(TIER_HIGH_MIN_COINS, MAX_REWARD_COINS)
+      }
+      boundedRoll >= TIER_1_PROBABILITY_WITHIN_REWARD -> {
+        // 40% of winning pool: 11–40 TF Coins
+        val taskBoost = (completedTasksCount.coerceIn(0L, 20L) / 2L)
+        val baseMin = (TIER_2_MIN_COINS + taskBoost).coerceAtMost(25L)
+        val spread = (TIER_LOW_MAX_COINS - baseMin + 1L).coerceAtLeast(1L)
+        (baseMin + (boundedVal * spread).toLong()).coerceIn(TIER_2_MIN_COINS, TIER_LOW_MAX_COINS)
+      }
+      else -> {
+        // 50% of winning pool: 1–10 TF Coins
+        val taskBoost = (completedTasksCount.coerceIn(0L, 12L) / 4L)
+        val baseMin = (MIN_REWARD_COINS + taskBoost).coerceAtMost(5L)
+        val spread = (TIER_1_MAX_COINS - baseMin + 1L).coerceAtLeast(1L)
+        (baseMin + (boundedVal * spread).toLong()).coerceIn(MIN_REWARD_COINS, TIER_1_MAX_COINS)
+      }
     }
+  }
+
+  /**
+   * Generates a complete Scratch Card outcome with:
+   * - 30% probability (`outcomeRoll < 0.30`): Bad Luck (`0 TF Coins`)
+   * - 70% probability (`outcomeRoll >= 0.30`): Valid reward (`1–100 TF Coins`) using [calculateScratchReward]
+   */
+  fun calculateScratchOutcomeWithBadLuck(
+    completedTasksCount: Long = 0L,
+    outcomeRoll: Double = java.util.concurrent.ThreadLocalRandom.current().nextDouble(),
+    tierRoll: Double = java.util.concurrent.ThreadLocalRandom.current().nextDouble(),
+    valueRoll: Double = java.util.concurrent.ThreadLocalRandom.current().nextDouble()
+  ): Long {
+    if (outcomeRoll.coerceIn(0.0, 0.999999999999) < BAD_LUCK_PROBABILITY) {
+      return BAD_LUCK_COINS
+    }
+    return calculateScratchReward(
+      completedTasksCount = completedTasksCount,
+      randomRoll = tierRoll,
+      randomValue = valueRoll
+    )
   }
 }
 
@@ -915,6 +981,7 @@ data class ScratchCardSession(
   val isFree: Boolean = true,
   val status: String = "ACTIVE",
   val claimed: Boolean = false,
+  val isBadLuck: Boolean = false,
   @ServerTimestamp val createdAt: Timestamp? = null,
   @ServerTimestamp val claimedAt: Timestamp? = null
 )
@@ -951,8 +1018,10 @@ data class ScratchCardUiState(
   val dailyState: ScratchDailyState = ScratchDailyState(),
   val activeSession: ScratchCardSession? = null,
   val revealedCoins: Long = 0L,
+  val isBadLuck: Boolean = false,
   val isScratched: Boolean = false,
   val showCongratulations: Boolean = false,
+  val showBadLuckDialog: Boolean = false,
   val errorMessage: String? = null,
   val successMessage: String? = null
 )

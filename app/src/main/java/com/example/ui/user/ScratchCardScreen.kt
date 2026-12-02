@@ -103,6 +103,7 @@ fun ScratchCardScreen(
   onScratchRevealed: () -> Unit,
   onClaimReward: () -> Unit,
   onDismissCongratulations: () -> Unit,
+  onDismissBadLuck: () -> Unit = onClaimReward,
   onClearFeedback: () -> Unit = {},
   onRetryPrepare: () -> Unit = {}
 ) {
@@ -116,6 +117,7 @@ fun ScratchCardScreen(
   val canScratchNow = dailyState.canScratchNow && uiState.activeSession != null
   val isScratched = uiState.isScratched
   val revealedCoins = uiState.revealedCoins
+  val isBadLuckOutcome = uiState.isBadLuck || (uiState.activeSession != null && revealedCoins <= 0L)
 
   // Interactive scratch tracking state
   val scratchPath = remember(uiState.activeSession?.cardId) { Path() }
@@ -133,7 +135,95 @@ fun ScratchCardScreen(
     label = "foil_fade"
   )
 
-  // Congratulations Popup
+  // Bad Luck Popup (30% outcome: 0 TF Coins)
+  if (uiState.showBadLuckDialog && isBadLuckOutcome) {
+    AlertDialog(
+      onDismissRequest = onDismissBadLuck,
+      modifier = Modifier.testTag("scratch_bad_luck_dialog"),
+      containerColor = MaterialTheme.colorScheme.surface,
+      shape = RoundedCornerShape(20.dp),
+      icon = {
+        Surface(
+          shape = CircleShape,
+          color = MaterialTheme.colorScheme.errorContainer,
+          border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.error),
+          modifier = Modifier.size(52.dp)
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(
+              imageVector = Icons.Default.Refresh,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.error,
+              modifier = Modifier.size(28.dp)
+            )
+          }
+        }
+      },
+      title = {
+        Text(
+          text = "Bad Luck! Better Luck Next Time",
+          style = MaterialTheme.typography.titleLarge,
+          fontWeight = FontWeight.SemiBold,
+          textAlign = TextAlign.Center,
+          modifier = Modifier.fillMaxWidth().testTag("scratch_bad_luck_title")
+        )
+      },
+      text = {
+        Column(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+          Text(
+            text = "You revealed",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+          Spacer(modifier = Modifier.height(4.dp))
+          Text(
+            text = "0 TF Coins",
+            style = MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.error,
+            modifier = Modifier.testTag("scratch_bad_luck_zero_coins_text")
+          )
+          Spacer(modifier = Modifier.height(6.dp))
+          Text(
+            text = "Watch 2 videos to unlock another Scratch Card and try again!",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
+          )
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = onDismissBadLuck,
+          enabled = !uiState.isClaiming,
+          shape = RoundedCornerShape(12.dp),
+          colors = ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary
+          ),
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(46.dp)
+            .testTag("scratch_bad_luck_try_again_button")
+        ) {
+          if (uiState.isClaiming) {
+            CircularProgressIndicator(
+              modifier = Modifier.size(20.dp),
+              color = MaterialTheme.colorScheme.onPrimary,
+              strokeWidth = 2.5.dp
+            )
+          } else {
+            Text("Try Again", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+          }
+        }
+      }
+    )
+  }
+
+  // Congratulations Popup (70% winning outcome: 1–100 TF Coins)
   if (uiState.showCongratulations && revealedCoins > 0L) {
     AlertDialog(
       onDismissRequest = onDismissCongratulations,
@@ -311,10 +401,19 @@ fun ScratchCardScreen(
             .fillMaxSize()
             .background(
               Brush.verticalGradient(
-                colors = listOf(Color(0xFF2E1065), Color(0xFF4C1D95), Color(0xFF1E1B4B))
+                colors =
+                  if (isBadLuckOutcome) {
+                    listOf(Color(0xFF450A0A), Color(0xFF7F1D1D), Color(0xFF1E1B4B))
+                  } else {
+                    listOf(Color(0xFF2E1065), Color(0xFF4C1D95), Color(0xFF1E1B4B))
+                  }
               )
             )
-            .border(2.dp, Color(0xFFC084FC).copy(alpha = 0.5f), RoundedCornerShape(24.dp))
+            .border(
+              2.dp,
+              if (isBadLuckOutcome) Color(0xFFF87171).copy(alpha = 0.5f) else Color(0xFFC084FC).copy(alpha = 0.5f),
+              RoundedCornerShape(24.dp)
+            )
         ) {
           // Subtle diagonal watermark
           Canvas(modifier = Modifier.fillMaxSize()) {
@@ -356,22 +455,46 @@ fun ScratchCardScreen(
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
           ) {
-            com.example.ui.components.TFTokenIcon(size = 54.dp)
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(
-              text = "+${formatCoins(revealedCoins)}",
-              fontSize = 42.sp,
-              fontWeight = FontWeight.SemiBold,
-              color = Color(0xFFFDE047),
-              letterSpacing = 0.5.sp
-            )
-            Text(
-              text = "TF REWARD",
-              fontSize = 14.sp,
-              fontWeight = FontWeight.SemiBold,
-              color = Color(0xFFFBBF24),
-              letterSpacing = 1.5.sp
-            )
+            if (isBadLuckOutcome) {
+              Icon(
+                imageVector = Icons.Default.Refresh,
+                contentDescription = "Bad Luck",
+                tint = Color(0xFFFCA5A5),
+                modifier = Modifier.size(54.dp)
+              )
+              Spacer(modifier = Modifier.height(10.dp))
+              Text(
+                text = "BAD LUCK!",
+                fontSize = 36.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color(0xFFFECACA),
+                letterSpacing = 0.5.sp
+              )
+              Text(
+                text = "0 TF • BETTER LUCK NEXT TIME",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color(0xFFF87171),
+                letterSpacing = 1.2.sp
+              )
+            } else {
+              com.example.ui.components.TFTokenIcon(size = 54.dp)
+              Spacer(modifier = Modifier.height(10.dp))
+              Text(
+                text = "+${formatCoins(revealedCoins)}",
+                fontSize = 42.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color(0xFFFDE047),
+                letterSpacing = 0.5.sp
+              )
+              Text(
+                text = "TF REWARD",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color(0xFFFBBF24),
+                letterSpacing = 1.5.sp
+              )
+            }
           }
         }
 
@@ -525,12 +648,12 @@ fun ScratchCardScreen(
         }
       } else if (localRevealed && uiState.activeSession != null) {
         Button(
-          onClick = onClaimReward,
+          onClick = if (isBadLuckOutcome) onDismissBadLuck else onClaimReward,
           enabled = !uiState.isClaiming,
           shape = RoundedCornerShape(14.dp),
           colors = ButtonDefaults.buttonColors(
-            containerColor = tfColors.claimContainer,
-            contentColor = tfColors.claimContent
+            containerColor = if (isBadLuckOutcome) MaterialTheme.colorScheme.primary else tfColors.claimContainer,
+            contentColor = if (isBadLuckOutcome) MaterialTheme.colorScheme.onPrimary else tfColors.claimContent
           ),
           modifier = Modifier
             .fillMaxWidth()
@@ -540,11 +663,15 @@ fun ScratchCardScreen(
           if (uiState.isClaiming) {
             CircularProgressIndicator(
               modifier = Modifier.size(22.dp),
-              color = tfColors.claimContent,
+              color = if (isBadLuckOutcome) MaterialTheme.colorScheme.onPrimary else tfColors.claimContent,
               strokeWidth = 2.5.dp
             )
           } else {
-            Text("CLAIM REWARD", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            Text(
+              text = if (isBadLuckOutcome) "TRY AGAIN" else "CLAIM REWARD",
+              fontWeight = FontWeight.SemiBold,
+              fontSize = 15.sp
+            )
           }
         }
       } else if (dailyState.canScratchNow && uiState.activeSession == null) {

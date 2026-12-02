@@ -18,31 +18,43 @@ const {
   // =========================================================================
   console.log("Test 1: Reward distribution boundaries (10,000 trials)...");
   const TRIALS = 10000;
-  let lowTierCount = 0;
-  let highTierCount = 0;
+  let tier1Count = 0; // 1-10 TF (~50%)
+  let tier2Count = 0; // 11-40 TF (~40%)
+  let lowTierCount = 0; // 1-40 TF (~90%)
+  let highTierCount = 0; // 41-100 TF (~10%)
 
   for (let i = 0; i < TRIALS; i++) {
     const reward = _generateScratchRewardCoins(0);
     assert.strictEqual(Number.isInteger(reward), true, "Reward must be an integer");
     assert.ok(reward >= 1 && reward <= 100, `Reward ${reward} out of bounds [1, 100]`);
 
-    if (reward <= 40) {
+    if (reward <= 10) {
+      tier1Count++;
+      lowTierCount++;
+    } else if (reward <= 40) {
+      tier2Count++;
       lowTierCount++;
     } else {
       highTierCount++;
     }
   }
 
+  const tier1Ratio = tier1Count / TRIALS;
+  const tier2Ratio = tier2Count / TRIALS;
   const lowRatio = lowTierCount / TRIALS;
   const highRatio = highTierCount / TRIALS;
-  console.log(`  Distribution: Low Tier (1-40) = ${(lowRatio * 100).toFixed(1)}%, High Tier (41-100) = ${(highRatio * 100).toFixed(1)}%`);
+  console.log(
+    `  Distribution: Tier 1 (1-10) = ${(tier1Ratio * 100).toFixed(1)}%, Tier 2 (11-40) = ${(tier2Ratio * 100).toFixed(1)}%, Combined Low (1-40) = ${(lowRatio * 100).toFixed(1)}%, High Tier (41-100) = ${(highRatio * 100).toFixed(1)}%`
+  );
+  assert.ok(tier1Ratio >= 0.45 && tier1Ratio <= 0.55, `Expected ~50% tier 1 (1-10), got ${(tier1Ratio * 100).toFixed(1)}%`);
+  assert.ok(tier2Ratio >= 0.35 && tier2Ratio <= 0.45, `Expected ~40% tier 2 (11-40), got ${(tier2Ratio * 100).toFixed(1)}%`);
   assert.ok(lowRatio >= 0.85 && lowRatio <= 0.95, `Expected ~90% low tier, got ${(lowRatio * 100).toFixed(1)}%`);
   assert.ok(highRatio >= 0.05 && highRatio <= 0.15, `Expected ~10% high tier, got ${(highRatio * 100).toFixed(1)}%`);
 
-  // Test optional task boost raising minimum reward floor without exceeding boundaries
+  // Test optional task boost raising minimum reward floor without exceeding tier boundaries
   for (let i = 0; i < 500; i++) {
-    const boostedReward = _generateScratchRewardCoins(20); // 20 completed tasks
-    assert.ok(boostedReward >= 11 && boostedReward <= 100, `Boosted reward ${boostedReward} must be >= 11`);
+    const boostedReward = _generateScratchRewardCoins(20); // 20 completed tasks -> taskBoost = 10 -> Tier 1 min = 6, Tier 2 min = 20
+    assert.ok(boostedReward >= 6 && boostedReward <= 100, `Boosted reward ${boostedReward} must be >= 6`);
   }
 
   // =========================================================================
@@ -681,7 +693,7 @@ const {
       dateKey: realToday,
       scratchesCompletedToday: 0,
       activeCardId: "bad_card_1",
-      activeCardRewardCoins: 0
+      activeCardRewardCoins: -5
     });
   await mockDb
     .collection("users")
@@ -691,7 +703,7 @@ const {
     .set({
       cardId: "bad_card_1",
       userId: "u_corrupt_scratch",
-      rewardCoins: 0,
+      rewardCoins: -5,
       claimed: false,
       status: "ACTIVE"
     });
@@ -700,7 +712,61 @@ const {
     /Invalid active scratch card reward/
   );
 
+  // =========================================================================
+  // TEST 14: Scratch Card 30% Bad Luck (0 TF) & 70% Reward Distribution + 0-Coin Finalization
+  // =========================================================================
+  console.log("Test 14: Scratch Card 30% Bad Luck (0 TF) & 70% Reward distribution and 0-coin session completion...");
+  const { _generateScratchOutcomeWithBadLuck } = require("./index.js");
+  let badLuckTrials = 0;
+  let winTier1 = 0;
+  let winTier2 = 0;
+  let winTier3 = 0;
+  for (let i = 0; i < 10000; i++) {
+    const out = _generateScratchOutcomeWithBadLuck(0);
+    if (out === 0) badLuckTrials++;
+    else if (out <= 10) winTier1++;
+    else if (out <= 40) winTier2++;
+    else winTier3++;
+  }
+  const badLuckRatio = badLuckTrials / 10000;
+  assert.ok(badLuckRatio >= 0.27 && badLuckRatio <= 0.33, `Expected ~30% Bad Luck, got ${(badLuckRatio * 100).toFixed(1)}%`);
+  assert.ok(winTier1 > 0 && winTier2 > 0 && winTier3 > 0, "All three winning tiers (1-10, 11-40, 41-100) must be populated");
+
+  // Create & finalize a 0-coin Bad Luck Scratch Card via real handlers
+  await mockDb.collection("users").doc("u_badluck_scratch").set({
+    userId: "u_badluck_scratch",
+    displayName: "Bad Luck Tester",
+    approvalStatus: "approved",
+    balanceCents: 400,
+    eligibleCoins: 500,
+    promotionalCoins: 100,
+    balanceCoins: 600
+  });
+  const badLuckDeps = {
+    ...deps,
+    enableBadLuck: true,
+    random: () => 0.10, // < 0.30 -> Bad Luck (0 TF)
+    cardIdGenerator: () => "card_badluck_001"
+  };
+  const blCard = await handleCreateScratchCardSession(
+    { auth: { uid: "u_badluck_scratch" }, data: { enableBadLuck: true } },
+    badLuckDeps
+  );
+  assert.strictEqual(blCard.rewardCoins, 0);
+  assert.strictEqual(blCard.isBadLuck, true);
+
+  const blClaim = await handleClaimScratchCardReward(
+    { auth: { uid: "u_badluck_scratch" }, data: { cardId: "card_badluck_001" } },
+    badLuckDeps
+  );
+  assert.strictEqual(blClaim.rewardCoins, 0);
+  assert.strictEqual(blClaim.isBadLuck, true);
+  assert.strictEqual(blClaim.scratchesCompletedToday, 1);
+  assert.strictEqual(blClaim.newBalanceCoins, 600, "Bad Luck scratch card must award 0 TF");
+  const blTx = await mockDb.collection("transactions").doc("scratch_card_badluck_001").get();
+  assert.strictEqual(blTx.exists, false, "Bad Luck scratch card must not write a wallet credit transaction");
+
   console.log("\n========================================================");
-  console.log("ALL 13 SCRATCH CARD BACKEND TESTS PASSED SUCCESSFULLY! 🎉");
+  console.log("ALL 14 SCRATCH CARD BACKEND TESTS PASSED SUCCESSFULLY! 🎉");
   console.log("========================================================\n");
 })();

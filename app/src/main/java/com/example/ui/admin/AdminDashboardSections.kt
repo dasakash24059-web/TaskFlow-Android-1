@@ -1753,8 +1753,14 @@ fun AdminTelegramJoinManagementCard(
       Button(
         onClick = {
           val parsedCoins = rewardCoinsText.trim().toLongOrNull() ?: 0L
-          val cleanedUrl = channelUrl.trim()
-          if (cleanedUrl.isEmpty() || !cleanedUrl.startsWith("https://", ignoreCase = true)) {
+          val rawUrl = channelUrl.trim()
+          val cleanedUrl =
+            if (rawUrl.startsWith("@") && rawUrl.length > 1) {
+              "https://t.me/${rawUrl.removePrefix("@").trim()}"
+            } else {
+              com.example.data.model.normalizeTaskUrl(rawUrl)
+            }
+          if (cleanedUrl.isEmpty() || !com.example.data.model.isValidTaskUrl(cleanedUrl)) {
             validationError = "Enter a valid HTTPS Telegram channel URL."
             return@Button
           }

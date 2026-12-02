@@ -78,19 +78,22 @@ import kotlinx.coroutines.launch
 data class SpinPrize(
   val coins: Long,
   val label: String,
-  val color: Color
+  val color: Color,
+  val isBadLuck: Boolean = coins <= 0L
 )
 
 val PRIZES: List<SpinPrize> =
   listOf(
-    SpinPrize(10L, "10 Coins", Color(0xFF1E3A8A)),
-    SpinPrize(20L, "20 Coins", Color(0xFF475569)),
-    SpinPrize(30L, "30 Coins", Color(0xFF2563EB)),
-    SpinPrize(40L, "40 Coins", Color(0xFFD97706)),
-    SpinPrize(50L, "50 Coins", Color(0xFF92400E)),
-    SpinPrize(100L, "100 Coins", Color(0xFF334155)),
-    SpinPrize(125L, "125 Coins", Color(0xFF1D4ED8)),
-    SpinPrize(150L, "150 Coins", Color(0xFFB45309))
+    SpinPrize(5L, "5 TF", Color(0xFF1E3A8A)),
+    SpinPrize(10L, "10 TF", Color(0xFF475569)),
+    SpinPrize(20L, "20 TF", Color(0xFF2563EB)),
+    SpinPrize(30L, "30 TF", Color(0xFFD97706)),
+    SpinPrize(40L, "40 TF", Color(0xFF92400E)),
+    SpinPrize(50L, "50 TF", Color(0xFF334155)),
+    SpinPrize(100L, "100 TF", Color(0xFF1D4ED8)),
+    SpinPrize(125L, "125 TF", Color(0xFFB45309)),
+    SpinPrize(500L, "500 TF", Color(0xFF7C3AED)),
+    SpinPrize(0L, "BAD LUCK", Color(0xFFB91C1C), isBadLuck = true)
   )
 
 /**
@@ -129,6 +132,7 @@ fun SpinAndEarnScreen(
   onWatchExtraSpinVideo: () -> Unit = {},
   onClaimSpinRewardWithAd: () -> Unit = {},
   onClaimReward: (Long) -> Unit = {},
+  onDismissBadLuck: () -> Unit = {},
   onShowRewardedAd: (onAdCompleted: () -> Unit) -> Unit = { it() },
   onShowInterstitialAd: (onAdCompleted: () -> Unit) -> Unit = { it() }
 ) {
@@ -160,6 +164,7 @@ fun SpinAndEarnScreen(
     (isFreeSpinReady || isExtraSpinReady) &&
       !spinState.isSpinning &&
       !spinState.isReadyToClaim &&
+      !spinState.isBadLuckResult &&
       !spinState.isLoadingAd &&
       !spinState.isClaiming
 
@@ -201,9 +206,113 @@ fun SpinAndEarnScreen(
     }
   }
 
-  // Result / Claim Dialog shown after wheel stops on the server-selected segment
-  if (spinState.isReadyToClaim && spinState.selectedRewardCoins != null) {
-    val rewardCoins = spinState.selectedRewardCoins
+  // Bad Luck Popup shown after wheel stops on the BAD LUCK (0 TF) segment
+  if (spinState.isBadLuckResult) {
+    AlertDialog(
+      onDismissRequest = onDismissBadLuck,
+      modifier = Modifier.testTag("spin_bad_luck_dialog"),
+      shape = RoundedCornerShape(24.dp),
+      containerColor = MaterialTheme.colorScheme.surface,
+      title = {
+        Column(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+          Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.errorContainer,
+            border = androidx.compose.foundation.BorderStroke(1.5.dp, MaterialTheme.colorScheme.error),
+            modifier = Modifier.size(64.dp)
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Icon(
+                imageVector = Icons.Default.Refresh,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(34.dp)
+              )
+            }
+          }
+
+          Spacer(modifier = Modifier.height(12.dp))
+
+          Text(
+            text = "Bad Luck! Try Again",
+            style = MaterialTheme.typography.headlineSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.testTag("spin_bad_luck_title")
+          )
+        }
+      },
+      text = {
+        Column(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+          Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+          ) {
+            Column(
+              modifier = Modifier.padding(16.dp),
+              horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+              Text(
+                text = "WHEEL STOPPED ON BAD LUCK",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
+                fontWeight = FontWeight.SemiBold
+              )
+              Spacer(modifier = Modifier.height(4.dp))
+              Text(
+                text = "0 TF Coins",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.testTag("spin_bad_luck_zero_coins_text")
+              )
+              Spacer(modifier = Modifier.height(4.dp))
+              Text(
+                text = "Watch 2 videos to unlock an Extra Spin and try again!",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+              )
+            }
+          }
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = onDismissBadLuck,
+          shape = RoundedCornerShape(14.dp),
+          colors =
+            ButtonDefaults.buttonColors(
+              containerColor = MaterialTheme.colorScheme.primary,
+              contentColor = MaterialTheme.colorScheme.onPrimary
+            ),
+          modifier = Modifier.fillMaxWidth().height(50.dp).testTag("spin_bad_luck_try_again_button")
+        ) {
+          Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(20.dp))
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(
+            text = "Try Again",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold
+          )
+        }
+      }
+    )
+  }
+
+  // Result / Claim Dialog shown after wheel stops on the server-selected coin segment
+  if (spinState.isReadyToClaim && (spinState.selectedRewardCoins ?: 0L) > 0L) {
+    val rewardCoins = spinState.selectedRewardCoins ?: 0L
     AlertDialog(
       onDismissRequest = { /* Prevent accidental dismissal before claiming */ },
       modifier = Modifier.testTag("spin_result_claim_dialog"),
@@ -429,7 +538,7 @@ fun SpinAndEarnScreen(
             val textPaint =
               android.graphics.Paint().apply {
                 color = android.graphics.Color.WHITE
-                textSize = 13.sp.toPx()
+                textSize = 11.5.sp.toPx()
                 typeface =
                   android.graphics.Typeface.create(
                     android.graphics.Typeface.DEFAULT,
@@ -459,7 +568,7 @@ fun SpinAndEarnScreen(
               )
 
               val midAngleRad = Math.toRadians((startAngle + sweepAngle / 2f).toDouble())
-              val textRadius = radius * 0.65f
+              val textRadius = radius * 0.67f
               val textX = center.x + (textRadius * cos(midAngleRad)).toFloat()
               val textY =
                 center.y + (textRadius * sin(midAngleRad)).toFloat() + (textPaint.textSize / 3f)
@@ -470,7 +579,8 @@ fun SpinAndEarnScreen(
                 textX,
                 textY
               )
-              drawContext.canvas.nativeCanvas.drawText("${prize.coins}", textX, textY, textPaint)
+              val sliceText = if (prize.isBadLuck) "BAD LUCK" else "${prize.coins}"
+              drawContext.canvas.nativeCanvas.drawText(sliceText, textX, textY, textPaint)
               drawContext.canvas.nativeCanvas.restore()
             }
           }
@@ -535,7 +645,7 @@ fun SpinAndEarnScreen(
           verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
           Text(
-            text = "Spin Access & Rewards (10–150 Coins)",
+            text = "Spin Access & Rewards (5–500 TF • 10 Segments)",
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurface,
             fontWeight = FontWeight.SemiBold

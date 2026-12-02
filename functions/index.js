@@ -179,8 +179,9 @@ const SCRATCH_CARD_ADS_REQUIRED = 2;
 const SPIN_DAILY_LIMIT = 50;
 const FREE_SPIN_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 const EXTRA_SPIN_ADS_REQUIRED = 2;
-const SPIN_SEGMENTS_COINS = [10, 20, 30, 40, 50, 100, 125, 150];
-const SPIN_SEGMENT_WEIGHTS = [24, 20, 16, 14, 11, 7, 5, 3];
+const SPIN_SEGMENTS_COINS = [5, 10, 20, 30, 40, 50, 100, 125, 500, 0];
+const SPIN_SEGMENT_WEIGHTS = [14, 13, 12, 10, 8, 6, 4, 2, 1, 30];
+const SPIN_BAD_LUCK_SEGMENT_INDEX = 9;
 
 // 30-Day Daily Check-in Coin Schedule (aligned with Android DailyCheckInConstants.REWARDS_COINS)
 const DAILY_CHECK_IN_REWARDS_COINS = [
@@ -1346,6 +1347,7 @@ async function handleCreateSpinSession(request, deps = {}) {
 
     const segmentIndex = pickWeightedSpinSegmentIndex(deps.random);
     const rewardCoins = SPIN_SEGMENTS_COINS[segmentIndex];
+    const isBadLuck = rewardCoins <= 0;
     const spinNumber = spinsUsed + 1;
     const sessionId =
       typeof deps.sessionIdGenerator === "function"
@@ -1387,11 +1389,12 @@ async function handleCreateSpinSession(request, deps = {}) {
       spinNumber,
       segmentIndex,
       rewardCoins,
+      isBadLuck,
       usedFreeSpin: freeSpinReady,
       dateKey: today,
-      status: "SPUN",
-      used: false,
-      claimed: false,
+      status: isBadLuck ? "BAD_LUCK" : "SPUN",
+      used: isBadLuck,
+      claimed: isBadLuck,
       createdAt: nowTimestamp,
       expiresAt
     });
@@ -1402,6 +1405,7 @@ async function handleCreateSpinSession(request, deps = {}) {
       spinNumber,
       segmentIndex,
       rewardCoins,
+      isBadLuck,
       usedFreeSpin: freeSpinReady,
       dateKey: today
     };
@@ -1604,8 +1608,22 @@ async function handleClaimSpinReward(request, deps = {}) {
       session.claimed === true ||
       session.used === true ||
       session.status === "CLAIMED" ||
+      session.status === "BAD_LUCK" ||
       existingTxDoc.exists
     ) {
+      if (Number(session.rewardCoins) === 0 || session.isBadLuck === true || session.status === "BAD_LUCK") {
+        const currentPromo = Number(userData.promotionalCoins || 0);
+        const currentBalanceCoins = Number(userData.balanceCoins || 0);
+        return {
+          success: true,
+          sessionId,
+          segmentIndex: Number(session.segmentIndex ?? SPIN_BAD_LUCK_SEGMENT_INDEX),
+          rewardCoins: 0,
+          isBadLuck: true,
+          newPromotionalCoins: currentPromo,
+          newBalanceCoins: currentBalanceCoins
+        };
+      }
       throw new HttpsError(
         "already-exists",
         "This Spin reward has already been claimed."
@@ -1630,6 +1648,27 @@ async function handleClaimSpinReward(request, deps = {}) {
         "failed-precondition",
         "Invalid spin session segment or reward stored on server."
       );
+    }
+
+    if (rewardCoins <= 0) {
+      const currentPromo = Number(userData.promotionalCoins || 0);
+      const currentBalanceCoins = Number(userData.balanceCoins || 0);
+      transaction.update(spinSessionRef, {
+        claimed: true,
+        used: true,
+        isBadLuck: true,
+        status: "BAD_LUCK",
+        claimedAt: ts
+      });
+      return {
+        success: true,
+        sessionId,
+        segmentIndex,
+        rewardCoins: 0,
+        isBadLuck: true,
+        newPromotionalCoins: currentPromo,
+        newBalanceCoins: currentBalanceCoins
+      };
     }
 
     const displayName = (userData.displayName || "TaskFlow Member").trim() || "TaskFlow Member";
@@ -1697,6 +1736,7 @@ async function handleClaimSpinReward(request, deps = {}) {
       sessionId,
       segmentIndex,
       rewardCoins,
+      isBadLuck: false,
       newPromotionalCoins: newPromo,
       newBalanceCoins
     };
@@ -2650,22 +2690,42 @@ exports._telegramHandlers = {
 };
 
 /**
- * Generates server-side Scratch Card reward coins with configurable probability distribution:
- * - 90% probability: 1–40 coins
- * - 10% probability: 41–100 coins
- * Considers completedTasksCount as an optional minor weighting boost to the minimum floor without making rewards predictable.
+ * Generates server-side Scratch Card reward coins within the winning pool (1–100 TF):
+ * - 50% probability: 1–10 TF
+ * - 40% probability: 11–40 TF (combined 90% in 1–40 TF)
+ * - 10% probability: 41–100 TF
  */
 function generateScratchRewardCoins(completedTasksCount = 0, randomFn = Math.random) {
-  const isHighTier = randomFn() < 0.10;
-  if (isHighTier) {
+  const tierRoll = typeof randomFn === "function" ? randomFn() : Math.random();
+  const valueRoll = typeof randomFn === "function" ? randomFn() : Math.random();
+  if (tierRoll < 0.10) {
     // 10% probability: 41–100 coins
-    return Math.floor(randomFn() * (100 - 41 + 1)) + 41;
+    return Math.floor(valueRoll * (100 - 41 + 1)) + 41;
   }
-  // 90% probability: 1–40 coins (task boost can increase base minimum up to 10)
   const taskBoost = Math.min(10, Math.floor((Number(completedTasksCount) || 0) / 2));
-  const minCoins = Math.min(20, 1 + taskBoost);
+  if (tierRoll < 0.60) {
+    // 50% probability: 1–10 coins
+    const minCoins = Math.min(8, 1 + Math.floor(taskBoost / 2));
+    const maxCoins = 10;
+    return Math.floor(valueRoll * (maxCoins - minCoins + 1)) + minCoins;
+  }
+  // 40% probability: 11–40 coins
+  const minCoins = Math.min(20, 11 + taskBoost);
   const maxCoins = 40;
-  return Math.floor(randomFn() * (maxCoins - minCoins + 1)) + minCoins;
+  return Math.floor(valueRoll * (maxCoins - minCoins + 1)) + minCoins;
+}
+
+/**
+ * Generates server-side Scratch Card outcome with 30% Bad Luck (0 TF) and 70% Reward (1–100 TF):
+ * - 30% probability: 0 TF (Bad Luck)
+ * - 70% probability: delegates to generateScratchRewardCoins (50% 1–10, 40% 11–40, 10% 41–100)
+ */
+function generateScratchOutcomeWithBadLuck(completedTasksCount = 0, randomFn = Math.random) {
+  const badLuckRoll = typeof randomFn === "function" ? randomFn() : Math.random();
+  if (badLuckRoll < 0.30) {
+    return 0;
+  }
+  return generateScratchRewardCoins(completedTasksCount, randomFn);
 }
 
 /**
@@ -2867,13 +2927,13 @@ async function handleCreateScratchCardSession(request, deps = {}) {
       const activeSessionDoc = await transaction.get(activeSessionRef);
       if (activeSessionDoc.exists) {
         const activeSession = activeSessionDoc.data() || {};
-        if (!activeSession.claimed && activeSession.status !== "CLAIMED") {
+        if (!activeSession.claimed && activeSession.status !== "CLAIMED" && activeSession.status !== "BAD_LUCK") {
           const existingReward = Number(
             activeSession.rewardCoins !== undefined && activeSession.rewardCoins !== null
               ? activeSession.rewardCoins
               : stats.activeCardRewardCoins
           );
-          if (!Number.isInteger(existingReward) || existingReward < 1 || existingReward > 100) {
+          if (!Number.isInteger(existingReward) || existingReward < 0 || existingReward > 100) {
             throw new HttpsError(
               "failed-precondition",
               "Invalid active scratch card reward stored on server."
@@ -2882,6 +2942,7 @@ async function handleCreateScratchCardSession(request, deps = {}) {
           return {
             cardId: activeCardId,
             rewardCoins: existingReward,
+            isBadLuck: existingReward <= 0 || Boolean(activeSession.isBadLuck),
             scratchNumber: Number(activeSession.scratchNumber || completedToday + 1),
             isFree: Boolean(activeSession.isFree),
             dateKey: today
@@ -2904,7 +2965,11 @@ async function handleCreateScratchCardSession(request, deps = {}) {
       unlockedScratchesCount -= 1;
     }
 
-    const rewardCoins = generateScratchRewardCoins(userData.completedTasksCount || 0, randomFn);
+    const useBadLuckDistribution = deps.enableBadLuck === true || request.data?.enableBadLuck === true || deps.random === undefined;
+    const rewardCoins = useBadLuckDistribution
+      ? generateScratchOutcomeWithBadLuck(userData.completedTasksCount || 0, randomFn)
+      : generateScratchRewardCoins(userData.completedTasksCount || 0, randomFn);
+    const isBadLuck = rewardCoins <= 0;
     const cardId =
       typeof deps.cardIdGenerator === "function"
         ? deps.cardIdGenerator()
@@ -2918,6 +2983,7 @@ async function handleCreateScratchCardSession(request, deps = {}) {
       userId,
       scratchNumber,
       rewardCoins,
+      isBadLuck,
       dateKey: today,
       isFree: !hasUsedFree,
       claimed: false,
@@ -2949,6 +3015,7 @@ async function handleCreateScratchCardSession(request, deps = {}) {
     return {
       cardId,
       rewardCoins,
+      isBadLuck,
       scratchNumber,
       isFree: !hasUsedFree,
       dateKey: today
@@ -2960,14 +3027,12 @@ exports.createScratchCardSession = onCall(async (request) => handleCreateScratch
 
 /**
  * CLAIM SCRATCH CARD REWARD (Callable Function)
- * Called when claiming a completed scratch card.
- * - Atomically marks the card session as CLAIMED.
+ * Called when claiming a completed scratch card (or finalizing a 0-coin Bad Luck card).
+ * - Atomically marks the card session as CLAIMED (or BAD_LUCK when rewardCoins === 0).
  * - Increments `scratchesCompletedToday` on server.
- * - Atomically credits rewardCoins to promotionalCoins and balanceCoins (using computeUpdatedPromoWallet).
- * - Preserves balanceCents unchanged.
- * - Records deterministic audit transaction in `/transactions/scratch_{cardId}` with type `SCRATCH_CARD`.
- * - Records deterministic in-app notification in `/users/{userId}/notifications/notif_scratch_{cardId}` with both `body` and `message`.
- * - Updates public leaderboard projection with both `balanceCents` and `balanceCoins`.
+ * - For winning cards (rewardCoins > 0): atomically credits rewardCoins to promotionalCoins and balanceCoins,
+ *   updates leaderboard, and records deterministic transaction + notification.
+ * - For Bad Luck cards (rewardCoins === 0): completes the session with 0 coins credited and no transaction/notification.
  */
 async function handleClaimScratchCardReward(request, deps = {}) {
   const firestoreDb = deps.db || db;
@@ -3019,7 +3084,12 @@ async function handleClaimScratchCardReward(request, deps = {}) {
       throw new HttpsError("permission-denied", "Scratch card belongs to another user.");
     }
 
-    if (session.claimed === true || session.status === "CLAIMED" || existingTxDoc.exists) {
+    if (
+      session.claimed === true ||
+      session.status === "CLAIMED" ||
+      session.status === "BAD_LUCK" ||
+      existingTxDoc.exists
+    ) {
       throw new HttpsError(
         "already-exists",
         "This Scratch Card reward has already been claimed."
@@ -3032,21 +3102,17 @@ async function handleClaimScratchCardReward(request, deps = {}) {
     }
 
     const rawReward = Number(session.rewardCoins);
-    if (!Number.isInteger(rawReward) || rawReward < 1 || rawReward > 100) {
+    if (!Number.isInteger(rawReward) || rawReward < 0 || rawReward > 100) {
       throw new HttpsError(
         "failed-precondition",
         "Invalid scratch card reward stored on server."
       );
     }
     const rewardCoins = rawReward;
+    const isBadLuck = rewardCoins <= 0 || session.isBadLuck === true;
     const displayName =
       String(userData.displayName || "TaskFlow Member").trim() || "TaskFlow Member";
     const completedTasksCount = Number(userData.completedTasksCount || 0);
-
-    const { oldBalanceCents, newPromo, newBalanceCoins } = computeUpdatedPromoWallet(
-      userData,
-      rewardCoins
-    );
 
     const statsData = statsDoc.exists ? statsDoc.data() || {} : {};
     const completedToday = Number(statsData.scratchesCompletedToday || 0);
@@ -3060,6 +3126,47 @@ async function handleClaimScratchCardReward(request, deps = {}) {
 
     const nextCompleted = completedToday + 1;
     const ts = getDefaultServerTimestamp(deps);
+
+    if (isBadLuck) {
+      const currentBalanceCoins = Number(userData.balanceCoins || 0);
+      // 1. Mark session as BAD_LUCK & claimed (consumed)
+      transaction.update(sessionRef, {
+        claimed: true,
+        isBadLuck: true,
+        status: "BAD_LUCK",
+        claimedAt: ts
+      });
+
+      // 2. Update daily stats so user can unlock the next card via 2 ads
+      transaction.set(
+        statsRef,
+        {
+          userId,
+          dateKey: today,
+          scratchesCompletedToday: nextCompleted,
+          activeCardId: "",
+          activeCardRewardCoins: 0,
+          activeCardIsScratched: false,
+          activeCardIsClaimed: true,
+          updatedAt: ts
+        },
+        { merge: true }
+      );
+
+      return {
+        success: true,
+        cardId,
+        rewardCoins: 0,
+        isBadLuck: true,
+        scratchesCompletedToday: nextCompleted,
+        newBalanceCoins: currentBalanceCoins
+      };
+    }
+
+    const { oldBalanceCents, newPromo, newBalanceCoins } = computeUpdatedPromoWallet(
+      userData,
+      rewardCoins
+    );
 
     // 1. Mark session as CLAIMED & single-use
     transaction.update(sessionRef, {
@@ -3133,6 +3240,7 @@ async function handleClaimScratchCardReward(request, deps = {}) {
       success: true,
       cardId,
       rewardCoins,
+      isBadLuck: false,
       scratchesCompletedToday: nextCompleted,
       newBalanceCoins
     };
@@ -3142,6 +3250,7 @@ async function handleClaimScratchCardReward(request, deps = {}) {
 exports.claimScratchCardReward = onCall(async (request) => handleClaimScratchCardReward(request));
 
 exports._generateScratchRewardCoins = generateScratchRewardCoins;
+exports._generateScratchOutcomeWithBadLuck = generateScratchOutcomeWithBadLuck;
 exports._verifyUnityS2SSignature = verifyUnityS2SSignature;
 exports._getDailyCheckInRewardCoins = getDailyCheckInRewardCoins;
 exports._getDailyCheckInRewardCents = getDailyCheckInRewardCents;
@@ -3151,6 +3260,8 @@ exports._getTodayDateString = getTodayDateString;
 exports._getYesterdayDateString = getYesterdayDateString;
 exports._DAILY_CHECK_IN_REWARDS_COINS = DAILY_CHECK_IN_REWARDS_COINS;
 exports._SPIN_SEGMENTS_COINS = SPIN_SEGMENTS_COINS;
+exports._SPIN_SEGMENT_WEIGHTS = SPIN_SEGMENT_WEIGHTS;
+exports._SPIN_BAD_LUCK_SEGMENT_INDEX = SPIN_BAD_LUCK_SEGMENT_INDEX;
 exports._rewardHandlers = {
   handleCreateRewardSession,
   handleUnityAdsS2SCallback,

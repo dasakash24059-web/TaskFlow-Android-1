@@ -872,6 +872,7 @@ private fun AuthenticatedWorkspace(
                     onScratchRevealed = { viewModel.onScratchRevealed() },
                     onClaimReward = { viewModel.claimScratchCardReward() },
                     onDismissCongratulations = { viewModel.dismissScratchCongratulations() },
+                    onDismissBadLuck = { viewModel.dismissScratchBadLuck() },
                     onClearFeedback = { viewModel.clearScratchFeedback() },
                     onRetryPrepare = { viewModel.prepareScratchCard() }
                   )
@@ -924,6 +925,9 @@ private fun AuthenticatedWorkspace(
                     },
                     onClaimReward = { coins ->
                       viewModel.claimSpinReward(coins)
+                    },
+                    onDismissBadLuck = {
+                      viewModel.dismissSpinBadLuck()
                     },
                     onShowRewardedAd = { onAdCompleted ->
                       if (currentActivity != null) {
@@ -1420,9 +1424,9 @@ private fun AuthenticatedWorkspace(
                 startDate = payload.startDate,
                 endDate = payload.endDate,
                 eligibilityRules = payload.eligibilityRules,
-                campaignId = payload.campaignId
+                campaignId = payload.campaignId,
+                isActive = payload.isActive
               )
-              viewModel.setTaskActive(taskId, payload.title, payload.isActive)
             },
             onCreateCampaignFull = { title, client, desc, budget, target, cat, reward, startDate, endDate, eligibility, iconUrl, taskLink ->
               viewModel.createCampaign(

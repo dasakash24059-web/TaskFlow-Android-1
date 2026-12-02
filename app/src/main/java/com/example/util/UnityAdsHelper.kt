@@ -408,7 +408,11 @@ object UnityAdsHelper {
               val errMsg = message ?: "No message"
               Log.e(TAG, "[Init] onInitializationFailed (gameId=$gameIdToUse): error=$errCode, message=$errMsg")
 
-              if (!isFallbackAttempt && gameIdToUse != FALLBACK_AUCTION_GAME_ID) {
+              if (
+                !isFallbackAttempt &&
+                  shouldUseFallbackGameIdForCurrentBuild() &&
+                  gameIdToUse != FALLBACK_AUCTION_GAME_ID
+              ) {
                 Log.w(TAG, "[Init] Retrying UnityAds.initialize with fallback project configuration...")
                 isInitializing = false
                 initialize(initContext, gameIdToUse = FALLBACK_AUCTION_GAME_ID, isFallbackAttempt = true)
@@ -558,7 +562,7 @@ object UnityAdsHelper {
 
     val json =
       fetchConfigForGameId(GAME_ID)
-        ?: fetchConfigForGameId(FALLBACK_AUCTION_GAME_ID)
+        ?: (if (shouldUseFallbackGameIdForCurrentBuild()) fetchConfigForGameId(FALLBACK_AUCTION_GAME_ID) else null)
         ?: JSONObject()
     cachedPublisherConfig = json
     cachedPublisherConfigTimeMs = now
@@ -718,12 +722,20 @@ object UnityAdsHelper {
         buildRequestBytes(adFormatStr = "rewarded", allowSkipFlag = false)
       }
 
-    val effectivePreferTestEndpoint = preferTestEndpoint || TEST_MODE
+    val allowTestEndpoint = shouldUseTestEndpointForCurrentBuild(preferTestEndpoint)
+    val allowFallbackGameId = shouldUseFallbackGameIdForCurrentBuild()
 
     fun tryAuctionForGameId(targetGameId: String, payloadBytes: ByteArray): JSONObject? {
       val prodUrl = "https://auction-load.unityads.unity3d.com/v6/games/$targetGameId/requests?$commonQuery"
       val testUrl = "https://auction.unityads.unity3d.com/v6/test/games/$targetGameId/requests?$commonQuery&test=true"
-      if (!effectivePreferTestEndpoint) {
+      if (!allowTestEndpoint) {
+        val prodResp = postAuction(prodUrl, payloadBytes)
+        if (prodResp != null && hasValidMediaFill(prodResp, placementId)) {
+          return prodResp
+        }
+        return null
+      }
+      if (!preferTestEndpoint) {
         val prodResp = postAuction(prodUrl, payloadBytes)
         if (prodResp != null && hasValidMediaFill(prodResp, placementId)) {
           return prodResp
@@ -738,13 +750,13 @@ object UnityAdsHelper {
 
     var selectedResponse: JSONObject? =
       tryAuctionForGameId(GAME_ID, primaryBytes)
-        ?: tryAuctionForGameId(FALLBACK_AUCTION_GAME_ID, primaryBytes)
+        ?: (if (allowFallbackGameId) tryAuctionForGameId(FALLBACK_AUCTION_GAME_ID, primaryBytes) else null)
 
     if (selectedResponse == null && isInterstitial) {
       val videoBytes = buildRequestBytes(adFormatStr = "rewarded", allowSkipFlag = true)
       selectedResponse =
         tryAuctionForGameId(GAME_ID, videoBytes)
-          ?: tryAuctionForGameId(FALLBACK_AUCTION_GAME_ID, videoBytes)
+          ?: (if (allowFallbackGameId) tryAuctionForGameId(FALLBACK_AUCTION_GAME_ID, videoBytes) else null)
     }
 
     if (selectedResponse == null || !hasValidMediaFill(selectedResponse, placementId)) {
@@ -1033,7 +1045,7 @@ object UnityAdsHelper {
                     "[Load] onUnityAdsFailedToLoad: placement=$actualPlacement, objectId=$objectId, error=$rawErr, message=$rawMsg"
                   )
 
-                  if (!hasAttemptedTestFallback) {
+                  if (TEST_MODE && !hasAttemptedTestFallback) {
                     hasAttemptedTestFallback = true
                     Log.w(TAG, "[Load] Retrying rewarded load with Unity V6 test fill...")
                     runCatching { SdkProperties.setTestMode(true) }
@@ -1101,7 +1113,7 @@ object UnityAdsHelper {
         }
       } catch (t: Throwable) {
         Log.w(BANNER_TAG, "Failed to fetch banner adMarkup (${t.message}); attempting standard load.")
-        if (!preferTestEndpoint) {
+        if (!preferTestEndpoint && shouldUseTestEndpointForCurrentBuild(true)) {
           loadBannerWithBiddingMarkup(context, bannerView, preferTestEndpoint = true)
         } else {
           runOnMainThread {
@@ -1746,7 +1758,7 @@ fun UnityBannerAdView(modifier: Modifier = Modifier) {
                       "UnityBanner",
                       "Banner failed to load: placement=${bannerView.placementId}, code=${errorInfo.errorCode}, msg=${errorInfo.errorMessage}"
                     )
-                    if (!UnityAdsHelper.hasBannerTestFallback) {
+                    if (UnityAdsHelper.TEST_MODE && !UnityAdsHelper.hasBannerTestFallback) {
                       UnityAdsHelper.hasBannerTestFallback = true
                       Log.w("UnityBanner", "Retrying banner load with Unity V6 test fill...")
                       runCatching { SdkProperties.setTestMode(true) }

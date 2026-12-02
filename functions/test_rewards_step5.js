@@ -264,14 +264,15 @@ async function expectReject(promise, expectedCode, messageSubstring) {
   const pendingAuth = { uid: "pending_u", token: { email: "pending@example.com" } };
 
   // =========================================================================
-  // TEST 1: Spin Wheel — Cooldown, Stored Reward, Idempotent Claim, Wallet & Leaderboard
+  // TEST 1: Spin Wheel — 10 Segments (5–500 TF + BAD LUCK 0 TF), Cooldown, Stored Reward, Idempotent Claim, Wallet & Leaderboard
   // =========================================================================
-  console.log("Test 1: Spin Wheel cooldown, stored segment/reward, idempotent claim & leaderboard...");
+  console.log("Test 1: Spin Wheel 10 segments (including 30% BAD LUCK segment), cooldown, stored segment/reward, idempotent claim & leaderboard...");
   {
     const nowRef = { value: FIXED_START };
     const db = createMockFirestore();
-    // random = 0.99 picks last segment index 7 -> 150 Coins
-    const deps = makeDeps(db, nowRef, { random: () => 0.99 });
+    assert.deepStrictEqual(_SPIN_SEGMENTS_COINS, [5, 10, 20, 30, 40, 50, 100, 125, 500, 0]);
+    // random = 0.695 picks segment index 8 -> 500 Coins (cumulative weights 0..8 = 70, index 8 is [69..70))
+    const deps = makeDeps(db, nowRef, { random: () => 0.695 });
 
     db.seed("users/alice", {
       userId: "alice",
@@ -300,14 +301,15 @@ async function expectReject(promise, expectedCode, messageSubstring) {
     const spin1 = await handleCreateSpinSession({ auth: aliceAuth }, deps);
     assert.strictEqual(spin1.usedFreeSpin, true);
     assert.strictEqual(spin1.spinNumber, 1);
-    assert.strictEqual(spin1.segmentIndex, 7);
-    assert.strictEqual(spin1.rewardCoins, _SPIN_SEGMENTS_COINS[7]); // 150
-    assert.strictEqual(spin1.rewardCoins, 150);
+    assert.strictEqual(spin1.segmentIndex, 8);
+    assert.strictEqual(spin1.rewardCoins, _SPIN_SEGMENTS_COINS[8]); // 500
+    assert.strictEqual(spin1.rewardCoins, 500);
+    assert.strictEqual(spin1.isBadLuck, false);
 
     const spinDoc = db.read(`users/alice/spin_sessions/${spin1.sessionId}`);
     assert.ok(spinDoc);
-    assert.strictEqual(spinDoc.segmentIndex, 7);
-    assert.strictEqual(spinDoc.rewardCoins, 150);
+    assert.strictEqual(spinDoc.segmentIndex, 8);
+    assert.strictEqual(spinDoc.rewardCoins, 500);
     assert.strictEqual(spinDoc.claimed, false);
     assert.strictEqual(spinDoc.status, "SPUN");
 
@@ -318,8 +320,8 @@ async function expectReject(promise, expectedCode, messageSubstring) {
       "24-hour cooldown"
     );
 
-    // 3. Even if RNG changes before claim, claim uses STORED reward (150), not a fresh random roll!
-    deps.random = () => 0.0; // Would pick segment 0 (10 Coins) if wrongly rolled at claim time!
+    // 3. Even if RNG changes before claim, claim uses STORED reward (500), not a fresh random roll!
+    deps.random = () => 0.0; // Would pick segment 0 (5 Coins) if wrongly rolled at claim time!
 
     // Cross-user claim rejected
     db.seed("users/bob", {
@@ -347,32 +349,32 @@ async function expectReject(promise, expectedCode, messageSubstring) {
     assert.strictEqual(losers[0].reason.code, "already-exists");
 
     const claimRes = winners[0].value;
-    assert.strictEqual(claimRes.segmentIndex, 7);
-    assert.strictEqual(claimRes.rewardCoins, 150);
-    assert.strictEqual(claimRes.newPromotionalCoins, 200); // 50 + 150
-    assert.strictEqual(claimRes.newBalanceCoins, 450);     // 300 + 150
+    assert.strictEqual(claimRes.segmentIndex, 8);
+    assert.strictEqual(claimRes.rewardCoins, 500);
+    assert.strictEqual(claimRes.newPromotionalCoins, 550); // 50 + 500
+    assert.strictEqual(claimRes.newBalanceCoins, 800);     // 300 + 500
 
     const aliceAfter = db.read("users/alice");
     assert.strictEqual(aliceAfter.balanceCents, 200, "balanceCents must be preserved");
     assert.strictEqual(aliceAfter.eligibleCoins, 250, "eligibleCoins must be preserved");
-    assert.strictEqual(aliceAfter.promotionalCoins, 200);
-    assert.strictEqual(aliceAfter.balanceCoins, 450);
+    assert.strictEqual(aliceAfter.promotionalCoins, 550);
+    assert.strictEqual(aliceAfter.balanceCoins, 800);
 
     const lbAlice = db.read("leaderboard/alice");
     assert.strictEqual(lbAlice.balanceCents, 200);
-    assert.strictEqual(lbAlice.balanceCoins, 450);
+    assert.strictEqual(lbAlice.balanceCoins, 800);
     assert.strictEqual(lbAlice.completedTasksCount, 4);
     assert.strictEqual(lbAlice.approvalStatus, "approved");
     assert.strictEqual(lbAlice.email, undefined);
 
     const spinTx = db.read(`transactions/spin_${spin1.sessionId}`);
     assert.strictEqual(spinTx.type, "SPIN_EARN");
-    assert.strictEqual(spinTx.amountCoins, 150);
+    assert.strictEqual(spinTx.amountCoins, 500);
     assert.strictEqual(spinTx.referenceId, spin1.sessionId);
 
     const spinNotif = db.read(`users/alice/notifications/notif_spin_${spin1.sessionId}`);
     assert.strictEqual(spinNotif.type, "SPIN_EARN_REWARD");
-    assert.strictEqual(spinNotif.rewardCoins, 150);
+    assert.strictEqual(spinNotif.rewardCoins, 500);
 
     // Sequential duplicate claim fails
     await expectReject(
@@ -380,12 +382,28 @@ async function expectReject(promise, expectedCode, messageSubstring) {
       "already-exists"
     );
 
-    // 4. Advance server time 24 hours + 1 second -> Free Spin available again
+    // 4. Advance server time 24 hours + 1 second -> Free Spin available again (roll 0.0 -> segment 0 = 5 TF)
     nowRef.value += 24 * 60 * 60 * 1000 + 1000;
     const spin2 = await handleCreateSpinSession({ auth: aliceAuth }, deps);
     assert.strictEqual(spin2.usedFreeSpin, true);
     assert.strictEqual(spin2.segmentIndex, 0);
-    assert.strictEqual(spin2.rewardCoins, 10);
+    assert.strictEqual(spin2.rewardCoins, 5);
+
+    // 4b. Advance another 24 hours + 1 second and test landing on BAD LUCK segment (index 9, roll >= 0.70)
+    nowRef.value += 24 * 60 * 60 * 1000 + 1000;
+    deps.random = () => 0.85; // In [0.70, 1.0) -> segmentIndex 9 -> 0 TF (BAD LUCK)
+    const badLuckSpin = await handleCreateSpinSession({ auth: aliceAuth }, deps);
+    assert.strictEqual(badLuckSpin.segmentIndex, 9);
+    assert.strictEqual(badLuckSpin.rewardCoins, 0);
+    assert.strictEqual(badLuckSpin.isBadLuck, true);
+    const badLuckClaim = await handleClaimSpinReward(
+      { auth: aliceAuth, data: { sessionId: badLuckSpin.sessionId } },
+      deps
+    );
+    assert.strictEqual(badLuckClaim.rewardCoins, 0);
+    assert.strictEqual(badLuckClaim.isBadLuck, true);
+    assert.strictEqual(db.read("users/alice").balanceCoins, 800, "Bad Luck spin must not credit wallet");
+    assert.strictEqual(db.read(`transactions/spin_${badLuckSpin.sessionId}`), null, "Bad Luck spin must not create transaction");
 
     // 5. Daily 50-spin limit enforced
     const todayKey = _getTodayDateString(new Date(nowRef.value));
