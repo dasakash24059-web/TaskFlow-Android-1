@@ -2403,7 +2403,136 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("user_telegram_claim_button").assertDoesNotExist()
     composeTestRule.onNodeWithTag("user_telegram_completed_button").assertIsDisplayed().assertIsNotEnabled()
   }
+
+  @Test
+  fun `UserTaskDetailScreen never auto-marks steps or stages with green checkmarks on touch or link click before Admin approval`() {
+    val taskHolder =
+      androidx.compose.runtime.mutableStateOf(
+        TaskItem(
+          id = "task_upstox_1",
+          title = "Upstox",
+          appName = "Upstox",
+          category = "App Install",
+          description = "Install > register > Open Demat Account",
+          instructions = "1. Install Upstox app\n2. Register mobile number\n3. Open Demat Account",
+          steps =
+            listOf(
+              com.example.data.model.TaskStep(
+                stepNumber = 1,
+                title = "Install App",
+                instructions = "Install Upstox from the Play Store",
+                destinationUrl = "https://play.google.com/store/apps/details?id=in.upstox.app"
+              ),
+              com.example.data.model.TaskStep(
+                stepNumber = 2,
+                title = "Complete KYC",
+                instructions = "Complete PAN and Aadhaar verification"
+              )
+            ),
+          taskLink = "https://play.google.com/store/apps/details?id=in.upstox.app",
+          rewardCents = 13600L,
+          rewardCoins = 17000L,
+          status = TaskStatus.PENDING,
+          isActive = true
+        )
+      )
+
+    // Even if Firestore had stale unverified progress, PENDING tasks must NOT show checkmarks
+    val staleProgress =
+      com.example.data.model.UserTaskProgress(
+        taskId = "task_upstox_1",
+        userId = "user_1",
+        installationConfirmed = true,
+        completedSteps = listOf(1, 2),
+        status = TaskStatus.STAGE_IN_PROGRESS
+      )
+
+    composeTestRule.setContent {
+      TaskFlowTheme {
+        UserTaskDetailScreen(
+          task = taskHolder.value,
+          isBusy = false,
+          onBack = {},
+          onSubmitProof = { _, _ -> },
+          taskProgress = staleProgress
+        )
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    // While PENDING: 0/2 Steps Verified, no green checkmark "✓" on steps or status flow stages
+    composeTestRule.onNodeWithText("0/2 Steps Verified").performScrollTo().assertIsDisplayed()
+    assertEquals(0, composeTestRule.onAllNodesWithText("✓").fetchSemanticsNodes().size)
+
+    // Tapping a step instruction row must NOT mark it done
+    composeTestRule.onNodeWithText("Install Upstox from the Play Store").performScrollTo().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("0/2 Steps Verified").performScrollTo().assertIsDisplayed()
+    assertEquals(0, composeTestRule.onAllNodesWithText("✓").fetchSemanticsNodes().size)
+
+    // Clicking Start Task / Open Link opens the destination without marking any step or stage completed
+    composeTestRule.onNodeWithTag("start_task_open_link_button").performScrollTo().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("Start Task / Open Link").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithText("0/2 Steps Verified").performScrollTo().assertIsDisplayed()
+    assertEquals(0, composeTestRule.onAllNodesWithText("✓").fetchSemanticsNodes().size)
+
+    // Once Admin approves the submission, steps and stages transition to verified ("✓")
+    taskHolder.value = taskHolder.value.copy(status = TaskStatus.APPROVED)
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("2/2 Steps Verified").performScrollTo().assertIsDisplayed()
+    assertTrue(composeTestRule.onAllNodesWithText("✓").fetchSemanticsNodes().isNotEmpty())
+  }
+
+  @Test
+  fun `UserTrackingScreen deduplicates manual proof offers already present in task list`() {
+    val upstoxTask =
+      TaskItem(
+        id = "task_upstox_1",
+        title = "Upstox",
+        appName = "Upstox",
+        category = "App Install",
+        description = "Install > register > Open Demat Account",
+        rewardCents = 13600L,
+        rewardCoins = 17000L,
+        status = TaskStatus.PENDING,
+        isActive = true
+      )
+    val trackedState =
+      com.example.data.model.UserTrackedCampaignsUiState(
+        accountApproved = true,
+        items =
+          listOf(
+            com.example.data.model.UserTrackedCampaignItem(
+              campaignId = "task_task_upstox_1",
+              linkedTaskId = "task_upstox_1",
+              title = "Upstox",
+              category = "App Install",
+              description = "Install > register > Open Demat Account",
+              rewardTf = 17000L,
+              verificationMode = "MANUAL_PROOF",
+              userStatus = "ELIGIBLE",
+              canClick = true
+            )
+          )
+      )
+
+    composeTestRule.setContent {
+      TaskFlowTheme {
+        UserTrackingScreen(
+          tasksState = UiState.Success(listOf(upstoxTask)),
+          selectedFilter = "all",
+          onSelectFilter = {},
+          onSelectTask = {},
+          currentUserId = "user_1",
+          trackedCampaignsState = trackedState
+        )
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    // Upstox must appear only ONCE (as a TaskItemCard), not twice
+    assertEquals(1, composeTestRule.onAllNodesWithText("Upstox").fetchSemanticsNodes().size)
+    composeTestRule.onNodeWithText("Verified Tracked Offers (1)").assertDoesNotExist()
+  }
 }
-
-
-

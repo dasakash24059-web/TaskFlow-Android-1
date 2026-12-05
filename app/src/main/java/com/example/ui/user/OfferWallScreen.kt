@@ -88,9 +88,22 @@ fun OfferWallScreen(
   var selectedCategory by rememberSaveable { mutableStateOf("All") }
   val categories = listOf("All", "App Install", "Web Signups", "Surveys", "Quizzes")
 
-  val availableOffers = remember(tasks, selectedCategory) {
+  val availableOffers = remember(tasks, selectedCategory, trackedCampaignsState.items) {
     tasks.filter { task ->
-      task.isActive &&
+      val isDuplicateOfTracked =
+        trackedCampaignsState.items.any { campaign ->
+          val linkedId =
+            campaign.linkedTaskId.trim().ifEmpty {
+              campaign.campaignId.removePrefix("task_").trim()
+            }
+          task.id == linkedId ||
+            task.id == campaign.campaignId ||
+            (task.campaignId.isNotBlank() && task.campaignId == campaign.campaignId) ||
+            (campaign.verificationMode.equals("MANUAL_PROOF", ignoreCase = true) &&
+              task.title.trim().equals(campaign.title.trim(), ignoreCase = true))
+        }
+      !isDuplicateOfTracked &&
+        task.isActive &&
         task.status == TaskStatus.PENDING &&
         !task.isQuotaExhausted &&
         (selectedCategory == "All" || task.category.contains(selectedCategory, ignoreCase = true))

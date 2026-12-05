@@ -2159,33 +2159,22 @@ fun UserTaskDetailScreen(
   }
   var showFullSizeSubmittedImage by rememberSaveable(task.id) { mutableStateOf(false) }
 
-  // Local interactive step state synced with persisted Firestore UserTaskProgress
-  var localInstallConfirmed by rememberSaveable(task.id) {
-    mutableStateOf(taskProgress?.installationConfirmed ?: false)
-  }
-  var localCompletedSteps by rememberSaveable(task.id) {
-    mutableStateOf(taskProgress?.completedSteps ?: emptyList())
-  }
-  if (taskProgress != null) {
-    if (taskProgress.installationConfirmed && !localInstallConfirmed) {
-      localInstallConfirmed = true
-    }
-    if (taskProgress.completedSteps.isNotEmpty() && localCompletedSteps.isEmpty()) {
-      localCompletedSteps = taskProgress.completedSteps
-    }
-  }
+  // Steps and verification stages must never auto-complete or change state on touch or link click.
+  val isTaskApproved =
+    task.status.equals(TaskStatus.APPROVED, ignoreCase = true) ||
+      task.status.equals(TaskStatus.STAGE_DONE, ignoreCase = true)
+  val isTaskSubmitted =
+    task.status.equals(TaskStatus.SUBMITTED, ignoreCase = true) ||
+      task.status.equals(TaskStatus.STAGE_PENDING_APPROVAL, ignoreCase = true)
 
   val launchTaskDestination: (String) -> Unit = { targetUrl ->
     val cleanTarget = targetUrl.trim()
     if (cleanTarget.isNotEmpty()) {
       if (task.campaignId.isNotBlank()) {
         onOpenTaskUrl?.invoke(cleanTarget) { resolvedTrackingUrl ->
-          localInstallConfirmed = true
           openExternalTaskUrl(context, resolvedTrackingUrl)
         }
       } else {
-        localInstallConfirmed = true
-        onConfirmInstallation()
         openExternalTaskUrl(context, cleanTarget)
       }
     }
@@ -2225,19 +2214,12 @@ fun UserTaskDetailScreen(
       }
     }
 
-  val activeStepNumber =
-    remember(unifiedSteps, localCompletedSteps) {
-      unifiedSteps.firstOrNull { !localCompletedSteps.contains(it.stepNumber) }?.stepNumber
-        ?: unifiedSteps.lastOrNull()?.stepNumber
-        ?: 1
-    }
-
   val flowStageIndex =
     TaskStatus.resolveFlowStageIndex(
       taskStatus = task.status,
       progressStatus = taskProgress?.status ?: "",
-      completedStepsCount = localCompletedSteps.size,
-      installationConfirmed = localInstallConfirmed
+      completedStepsCount = if (isTaskApproved) unifiedSteps.size else 0,
+      installationConfirmed = isTaskApproved
     )
 
   // Automatically close the Submit Proof modal once the task transitions out of PENDING
@@ -2343,8 +2325,8 @@ fun UserTaskDetailScreen(
                 TaskStatus.resolveFlowStageLabel(
                   taskStatus = task.status,
                   progressStatus = taskProgress?.status ?: "",
-                  completedStepsCount = localCompletedSteps.size,
-                  installationConfirmed = localInstallConfirmed,
+                  completedStepsCount = if (isTaskApproved) unifiedSteps.size else 0,
+                  installationConfirmed = isTaskApproved,
                   isActive = task.isActive
                 ),
               style = MaterialTheme.typography.labelSmall,
@@ -2361,8 +2343,8 @@ fun UserTaskDetailScreen(
           horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
           TaskStatus.ALL_STAGES.forEachIndexed { idx, stageLabel ->
-            val isCompletedStage = flowStageIndex > idx || (flowStageIndex == 4 && idx == 4)
-            val isCurrentStage = flowStageIndex == idx && flowStageIndex < 4
+            val isCompletedStage = isTaskApproved
+            val isCurrentStage = !isTaskApproved && isTaskSubmitted && (idx == 2 || idx == 3)
             val pillBg =
               when {
                 isCompletedStage -> tfColors.statusConfirmedBg
@@ -2542,12 +2524,20 @@ fun UserTaskDetailScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // 2. ONE Organized Task Instruction Container with Numbered Steps, Progress Indication & Highlighted Current Step
+        // 2. ONE Organized Task Instruction Container with Numbered Steps (Verified Only After Admin Review)
         val rawInstructions = task.instructions.ifBlank { task.description }
         val stepProgressFraction =
-          if (unifiedSteps.isNotEmpty()) {
-            (localCompletedSteps.size.toFloat() / unifiedSteps.size.toFloat()).coerceIn(0f, 1f)
-          } else 0f
+          when {
+            isTaskApproved -> 1f
+            isTaskSubmitted -> 0.5f
+            else -> 0f
+          }
+        val stepVerificationSummaryLabel =
+          when {
+            isTaskApproved -> "${unifiedSteps.size}/${unifiedSteps.size} Steps Verified"
+            isTaskSubmitted -> "Pending Admin Verification"
+            else -> "0/${unifiedSteps.size} Steps Verified"
+          }
 
         Surface(
           shape = RoundedCornerShape(16.dp),
@@ -2571,7 +2561,7 @@ fun UserTaskDetailScreen(
                 fontWeight = FontWeight.SemiBold
               )
               Text(
-                text = "${localCompletedSteps.size}/${unifiedSteps.size} Steps Done",
+                text = stepVerificationSummaryLabel,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.secondary,
                 fontWeight = FontWeight.SemiBold
@@ -2635,32 +2625,17 @@ fun UserTaskDetailScreen(
                   .padding(10.dp),
               verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-              unifiedSteps.forEachIndexed { idx, step ->
+              unifiedSteps.forEach { step ->
                 val stepNum = step.stepNumber
-                val isStepDone = localCompletedSteps.contains(stepNum) || task.status == TaskStatus.APPROVED
-                val isCurrentStep = !isStepDone && stepNum == activeStepNumber
+                val isStepDone = isTaskApproved
                 val rowBg =
-                  when {
-                    isCurrentStep -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                    isStepDone -> tfColors.statusConfirmedBg
-                    else -> Color.Transparent
-                  }
+                  if (isStepDone) tfColors.statusConfirmedBg else Color.Transparent
 
                 Row(
                   modifier =
                     Modifier.fillMaxWidth()
                       .clip(RoundedCornerShape(10.dp))
                       .background(rowBg)
-                      .clickable(enabled = isTaskAvailable) {
-                        localInstallConfirmed = true
-                        localCompletedSteps =
-                          if (localCompletedSteps.contains(stepNum)) {
-                            localCompletedSteps - stepNum
-                          } else {
-                            (localCompletedSteps + stepNum).distinct().sorted()
-                          }
-                        onToggleStepCompleted(stepNum, unifiedSteps.size)
-                      }
                       .padding(horizontal = 10.dp, vertical = 8.dp),
                   verticalAlignment = Alignment.Top,
                   horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -2668,11 +2643,8 @@ fun UserTaskDetailScreen(
                   Surface(
                     shape = CircleShape,
                     color =
-                      when {
-                        isStepDone -> tfColors.goldAccent
-                        isCurrentStep -> MaterialTheme.colorScheme.primary
-                        else -> MaterialTheme.colorScheme.surfaceVariant
-                      },
+                      if (isStepDone) tfColors.goldAccent
+                      else MaterialTheme.colorScheme.surfaceVariant,
                     modifier = Modifier.size(24.dp)
                   ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -2680,44 +2652,21 @@ fun UserTaskDetailScreen(
                         text = if (isStepDone) "✓" else "$stepNum",
                         style = MaterialTheme.typography.labelSmall,
                         color =
-                          when {
-                            isStepDone -> tfColors.claimContent
-                            isCurrentStep -> MaterialTheme.colorScheme.onPrimary
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                          },
+                          if (isStepDone) tfColors.claimContent
+                          else MaterialTheme.colorScheme.onSurfaceVariant,
                         fontWeight = FontWeight.SemiBold
                       )
                     }
                   }
 
                   Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                      verticalAlignment = Alignment.CenterVertically,
-                      horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                      if (step.title.isNotBlank() && !step.title.equals("Step $stepNum", ignoreCase = true)) {
-                        Text(
-                          text = step.title,
-                          style = MaterialTheme.typography.labelLarge,
-                          fontWeight = FontWeight.SemiBold,
-                          color = MaterialTheme.colorScheme.onSurface
-                        )
-                      }
-                      if (isCurrentStep) {
-                        Surface(
-                          shape = RoundedCornerShape(50),
-                          color = MaterialTheme.colorScheme.primary
-                        ) {
-                          Text(
-                            text = "CURRENT STEP",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontSize = 9.sp,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                          )
-                        }
-                      }
+                    if (step.title.isNotBlank() && !step.title.equals("Step $stepNum", ignoreCase = true)) {
+                      Text(
+                        text = step.title,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                      )
                     }
                     Text(
                       text = step.instructions,
@@ -2836,11 +2785,8 @@ fun UserTaskDetailScreen(
             Spacer(modifier = Modifier.width(8.dp))
             Text(
               text =
-                when {
-                  isLaunchingTaskLink -> "Preparing Tracking Link..."
-                  localInstallConfirmed -> "Installation Confirmed • Open Link Again"
-                  else -> "Start Task / Open Link"
-                },
+                if (isLaunchingTaskLink) "Preparing Tracking Link..."
+                else "Start Task / Open Link",
               fontWeight = FontWeight.SemiBold
             )
           }
@@ -3508,8 +3454,27 @@ fun UserTrackingScreen(
 
     Spacer(modifier = Modifier.height(14.dp))
 
+    val deduplicatedTrackedCampaigns =
+      remember(trackedCampaignsState.items, visibleTasks) {
+        trackedCampaignsState.items.filterNot { campaign ->
+          val isManualProofMode =
+            campaign.verificationMode.equals("MANUAL_PROOF", ignoreCase = true)
+          val linkedId =
+            campaign.linkedTaskId.trim().ifEmpty {
+              campaign.campaignId.removePrefix("task_").trim()
+            }
+          isManualProofMode ||
+            visibleTasks.any { task ->
+              task.id == linkedId ||
+                task.id == campaign.campaignId ||
+                (task.campaignId.isNotBlank() && task.campaignId == campaign.campaignId) ||
+                task.title.trim().equals(campaign.title.trim(), ignoreCase = true)
+            }
+        }
+      }
+
     val showTrackedCampaignsSection =
-      trackedCampaignsState.items.isNotEmpty() &&
+      deduplicatedTrackedCampaigns.isNotEmpty() &&
         (selectedFilter.equals("all", ignoreCase = true) || selectedFilter.equals(TaskStatus.PENDING, ignoreCase = true))
 
     if (filteredTasks.isEmpty() && !showTelegramTaskCard && !showTrackedCampaignsSection) {
@@ -3547,14 +3512,14 @@ fun UserTrackingScreen(
         if (showTrackedCampaignsSection) {
           item(key = "user_tracking_tracked_campaigns_header") {
             Text(
-              text = "Verified Tracked Offers (${trackedCampaignsState.items.size})",
+              text = "Verified Tracked Offers (${deduplicatedTrackedCampaigns.size})",
               style = MaterialTheme.typography.titleSmall,
               fontWeight = FontWeight.SemiBold,
               color = MaterialTheme.colorScheme.primary
             )
           }
           items(
-            trackedCampaignsState.items,
+            deduplicatedTrackedCampaigns,
             key = { "tracking_tab_camp_${it.campaignId}" }
           ) { campaign ->
             TrackedCampaignOfferCard(

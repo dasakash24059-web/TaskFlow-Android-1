@@ -479,24 +479,10 @@ class TaskFlowViewModel(
       .catch { emit(null) }
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+  @Suppress("UNUSED_PARAMETER")
   fun confirmTaskInstallation(task: TaskItem) {
-    if (currentUserId.isBlank() || task.id.isBlank()) return
-    val current = selectedTaskProgressState.value
-    val completedSteps = current?.completedSteps ?: emptyList()
-    val nextStatus =
-      if (completedSteps.isNotEmpty()) TaskStatus.STAGE_IN_PROGRESS
-      else TaskStatus.STAGE_INSTALLATION_CONFIRMED
-    viewModelScope.launch {
-      repository.saveUserTaskProgress(
-        userId = currentUserId,
-        taskId = task.id,
-        completedSteps = completedSteps,
-        trackingEvents = (current?.trackingEvents ?: emptyMap()) + ("installation_confirmed" to true),
-        status = nextStatus,
-        installationConfirmed = true,
-        currentStepNumber = (current?.currentStepNumber ?: 1).coerceAtLeast(1)
-      )
-    }
+    // Opening a link does not confirm installation or step completion;
+    // verification happens exclusively after proof submission and Admin review.
   }
 
   /**
@@ -561,30 +547,10 @@ class TaskFlowViewModel(
     }
   }
 
+  @Suppress("UNUSED_PARAMETER")
   fun toggleTaskStepCompleted(task: TaskItem, stepNumber: Int, totalSteps: Int) {
-    if (currentUserId.isBlank() || task.id.isBlank()) return
-    val current = selectedTaskProgressState.value
-    val existingSteps = current?.completedSteps ?: emptyList()
-    val updatedSteps =
-      if (existingSteps.contains(stepNumber)) {
-        existingSteps - stepNumber
-      } else {
-        (existingSteps + stepNumber).distinct().sorted()
-      }
-    val nextCurrentStep =
-      (1..totalSteps.coerceAtLeast(1)).firstOrNull { !updatedSteps.contains(it) }
-        ?: totalSteps.coerceAtLeast(1)
-    viewModelScope.launch {
-      repository.saveUserTaskProgress(
-        userId = currentUserId,
-        taskId = task.id,
-        completedSteps = updatedSteps,
-        trackingEvents = (current?.trackingEvents ?: emptyMap()) + ("step_$stepNumber" to true),
-        status = TaskStatus.STAGE_IN_PROGRESS,
-        installationConfirmed = true,
-        currentStepNumber = nextCurrentStep
-      )
-    }
+    // Steps are strictly verified by Admin proof review or server postback;
+    // client-side taps must never self-complete steps.
   }
 
   init {

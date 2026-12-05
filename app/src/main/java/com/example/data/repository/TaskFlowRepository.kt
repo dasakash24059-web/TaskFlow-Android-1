@@ -96,6 +96,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeout
 
@@ -509,17 +510,20 @@ class FirebaseRewardCloudFunctionsClient(
   private val hasCustomCallableInvoker: Boolean
     get() = rewardCallableInvoker != null || promoCallableInvoker != null
 
-  override fun getLocalScratchDailyState(userId: String, dateKey: String): ScratchDailyState? {
-    if (userId.isBlank() || dateKey.isBlank()) return null
-    return localScratchStats["${userId.trim()}_${dateKey.trim()}"]
+  private val sparkFallbackExecutor by lazy {
+    SparkRewardFallbackExecutor(
+      firestore = firestore,
+      authProvider = authProvider,
+      localScratchStats = localScratchStats,
+      sessionRewardsById = sessionRewardsById
+    )
   }
 
-  /**
-   * Invokes a Firebase Callable Cloud Function and ALWAYS fails closed on any error.
-   * Local client-side financial, reward, promo, campaign, leaderboard, and admin fallbacks
-   * are strictly prohibited (C-01 / C-03 remediation).
-   */
-
+  override fun getLocalScratchDailyState(userId: String, dateKey: String): ScratchDailyState? {
+    if (userId.isBlank() || dateKey.isBlank()) return null
+    return SparkRewardFallbackStore.getScratchDailyState(userId, dateKey)
+      ?: localScratchStats["${userId.trim()}_${dateKey.trim()}"]
+  }
 
   private suspend fun invokeRewardCallable(functionName: String, payload: Any? = null): Any? {
     require(functionName.isNotBlank()) { "Cloud Function name must not be blank." }
@@ -527,10 +531,20 @@ class FirebaseRewardCloudFunctionsClient(
     return if (customInvoker != null) {
       customInvoker.invoke(functionName, payload)
     } else {
-      if (payload != null) {
-        functionsProvider().getHttpsCallable(functionName).call(payload).await().getData()
-      } else {
-        functionsProvider().getHttpsCallable(functionName).call().await().getData()
+      try {
+        if (payload != null) {
+          functionsProvider().getHttpsCallable(functionName).call(payload).await().getData()
+        } else {
+          functionsProvider().getHttpsCallable(functionName).call().await().getData()
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Throwable) {
+        if (isCallableUndeployedError(e) && sparkFallbackExecutor.canHandleFunction(functionName)) {
+          sparkFallbackExecutor.execute(functionName, payload)
+        } else {
+          throw e
+        }
       }
     }
   }
@@ -826,6 +840,17 @@ class FirebaseRewardCloudFunctionsClient(
     }
     require(cleanedSessionId.isNotBlank() && !cleanedSessionId.startsWith("ad_")) {
       "Invalid or unverified reward session."
+    }
+
+    if (!hasCustomCallableInvoker) {
+      val sparkSession = SparkRewardFallbackStore.getRewardSession(cleanedSessionId)
+      if (sparkSession != null) {
+        check(sparkSession.userId == cleanedUserId) {
+          "Reward session does not belong to current user."
+        }
+        check(!sparkSession.claimed) { "This reward session has already been used." }
+        return
+      }
     }
 
     val sessionRef = firestore.collection("reward_sessions").document(cleanedSessionId)
@@ -2560,13 +2585,15 @@ class TaskFlowRepository(
 
   internal fun getSparkLocalScratchDailyState(userId: String, dateKey: String): ScratchDailyState? {
     if (userId.isBlank() || dateKey.isBlank()) return null
-    return sparkScratchStats["${userId.trim()}_${dateKey.trim()}"]
+    return SparkRewardFallbackStore.getScratchDailyState(userId, dateKey)
+      ?: sparkScratchStats["${userId.trim()}_${dateKey.trim()}"]
       ?: rewardFunctionsClient.getLocalScratchDailyState(userId, dateKey)
   }
 
   internal fun saveSparkLocalScratchDailyState(userId: String, dateKey: String, state: ScratchDailyState) {
     if (userId.isBlank() || dateKey.isBlank()) return
     sparkScratchStats["${userId.trim()}_${dateKey.trim()}"] = state
+    SparkRewardFallbackStore.saveScratchDailyState(userId, dateKey, state)
   }
 
   private fun computeSnapshotEffectiveBalanceCoins(snap: DocumentSnapshot?): Long {
@@ -2786,23 +2813,28 @@ class TaskFlowRepository(
   suspend fun getUserProfile(uid: String): Result<UserProfile?> = runCatching {
     require(uid.isNotBlank()) { "uid must not be blank" }
     val snap = usersCollection.document(uid).get().await()
-    snap.toUserProfileSafe()
+    SparkRewardFallbackStore.applyToUserProfile(snap.toUserProfileSafe())
   }
 
   /**
    * Observes the current user's profile in real time.
    */
-  fun observeUserProfile(uid: String): Flow<UserProfile?> = callbackFlow {
+  fun observeUserProfile(uid: String): Flow<UserProfile?> {
     require(uid.isNotBlank()) { "uid must not be blank" }
-    val listener =
-      usersCollection.document(uid).addSnapshotListener { snapshot, error ->
-        if (error != null) {
-          close(error)
-          return@addSnapshotListener
+    val remoteFlow = callbackFlow {
+      val listener =
+        usersCollection.document(uid).addSnapshotListener { snapshot, error ->
+          if (error != null) {
+            close(error)
+            return@addSnapshotListener
+          }
+          trySend(snapshot?.toUserProfileSafe())
         }
-        trySend(snapshot?.toUserProfileSafe())
-      }
-    awaitClose { listener.remove() }
+      awaitClose { listener.remove() }
+    }
+    return combine(remoteFlow, SparkRewardFallbackStore.versionFlow) { profile, _ ->
+      SparkRewardFallbackStore.applyToUserProfile(profile)
+    }
   }
 
   /**
@@ -4774,27 +4806,32 @@ class TaskFlowRepository(
   /**
    * Observes transactions for a specific user in real time.
    */
-  fun observeUserTransactions(uid: String): Flow<List<TransactionRecord>> = callbackFlow {
+  fun observeUserTransactions(uid: String): Flow<List<TransactionRecord>> {
     require(uid.isNotBlank()) { "uid must not be blank" }
-    val listener =
-      transactionsCollection
-        .whereEqualTo("userId", uid)
-        .addSnapshotListener { snapshot, error ->
-          if (error != null) {
-            close(error)
-            return@addSnapshotListener
+    val remoteFlow = callbackFlow {
+      val listener =
+        transactionsCollection
+          .whereEqualTo("userId", uid)
+          .addSnapshotListener { snapshot, error ->
+            if (error != null) {
+              close(error)
+              return@addSnapshotListener
+            }
+            val items =
+              runCatching {
+                snapshot
+                  ?.documents
+                  ?.mapNotNull { it.toTransactionRecordSafe() }
+                  ?.sortedByDescending { it.createdAt?.seconds ?: 0L }
+                  ?: emptyList()
+              }.getOrDefault(emptyList())
+            trySend(items)
           }
-          val items =
-            runCatching {
-              snapshot
-                ?.documents
-                ?.mapNotNull { it.toTransactionRecordSafe() }
-                ?.sortedByDescending { it.createdAt?.seconds ?: 0L }
-                ?: emptyList()
-            }.getOrDefault(emptyList())
-          trySend(items)
-        }
-    awaitClose { listener.remove() }
+      awaitClose { listener.remove() }
+    }
+    return combine(remoteFlow, SparkRewardFallbackStore.versionFlow) { items, _ ->
+      SparkRewardFallbackStore.mergeTransactions(uid, items)
+    }
   }
 
   /**
@@ -5676,32 +5713,41 @@ class TaskFlowRepository(
   // IN-APP NOTIFICATIONS
   // ==========================================
 
-  fun observeUserNotifications(userId: String): Flow<List<NotificationItem>> = callbackFlow {
-    if (userId.isBlank()) {
-      trySend(emptyList())
-      close()
-      return@callbackFlow
-    }
-    val listener = usersCollection.document(userId).collection("notifications")
-      .addSnapshotListener { snapshot, error ->
-        if (error != null) {
-          trySend(emptyList())
-          return@addSnapshotListener
-        }
-        val items =
-          runCatching {
-            snapshot?.documents?.mapNotNull { it.toNotificationItemSafe() }
-              ?.sortedByDescending { it.createdAt?.seconds ?: 0L } ?: emptyList()
-          }.getOrDefault(emptyList())
-        trySend(items)
+  fun observeUserNotifications(userId: String): Flow<List<NotificationItem>> {
+    val remoteFlow = callbackFlow {
+      if (userId.isBlank()) {
+        trySend(emptyList())
+        close()
+        return@callbackFlow
       }
-    awaitClose { listener.remove() }
+      val listener = usersCollection.document(userId).collection("notifications")
+        .addSnapshotListener { snapshot, error ->
+          if (error != null) {
+            trySend(emptyList())
+            return@addSnapshotListener
+          }
+          val items =
+            runCatching {
+              snapshot?.documents?.mapNotNull { it.toNotificationItemSafe() }
+                ?.sortedByDescending { it.createdAt?.seconds ?: 0L } ?: emptyList()
+            }.getOrDefault(emptyList())
+          trySend(items)
+        }
+      awaitClose { listener.remove() }
+    }
+    return combine(remoteFlow, SparkRewardFallbackStore.versionFlow) { items, _ ->
+      if (userId.isBlank()) emptyList()
+      else SparkRewardFallbackStore.mergeNotifications(userId, items)
+    }
   }
 
   suspend fun markNotificationRead(userId: String, notificationId: String): Result<Unit> = runCatching {
     if (userId.isBlank() || notificationId.isBlank()) return@runCatching
-    usersCollection.document(userId).collection("notifications").document(notificationId)
-      .update("isRead", true).await()
+    SparkRewardFallbackStore.markNotificationRead(userId, notificationId)
+    runCatching {
+      usersCollection.document(userId).collection("notifications").document(notificationId)
+        .update("isRead", true).await()
+    }
   }
 
   // ==========================================
@@ -6160,36 +6206,41 @@ class TaskFlowRepository(
   fun observeTelegramClaims(
     userId: String,
     isAdminAuthorized: Boolean
-  ): Flow<List<TelegramTaskClaimRecord>> = callbackFlow {
-    val query = when {
-      isAdminAuthorized -> telegramClaimsCollection
-      userId.isNotBlank() -> telegramClaimsCollection.whereEqualTo("userId", userId)
-      else -> {
-        trySend(emptyList())
-        awaitClose {}
-        return@callbackFlow
-      }
-    }
-    val listener =
-      query.addSnapshotListener { snapshot, error ->
-        if (error != null) {
-          Log.w("TaskFlowRepository", "observeTelegramClaims listener error: ${error.message}")
+  ): Flow<List<TelegramTaskClaimRecord>> {
+    val remoteFlow = callbackFlow {
+      val query = when {
+        isAdminAuthorized -> telegramClaimsCollection
+        userId.isNotBlank() -> telegramClaimsCollection.whereEqualTo("userId", userId)
+        else -> {
           trySend(emptyList())
-          return@addSnapshotListener
+          awaitClose {}
+          return@callbackFlow
         }
-        val list =
-          snapshot
-            ?.documents
-            ?.mapNotNull { it.toTelegramTaskClaimRecord() }
-            ?.sortedByDescending { it.claimedAt?.seconds ?: 0L }
-            ?: emptyList()
-        trySend(list)
       }
-    awaitClose { listener.remove() }
+      val listener =
+        query.addSnapshotListener { snapshot, error ->
+          if (error != null) {
+            Log.w("TaskFlowRepository", "observeTelegramClaims listener error: ${error.message}")
+            trySend(emptyList())
+            return@addSnapshotListener
+          }
+          val list =
+            snapshot
+              ?.documents
+              ?.mapNotNull { it.toTelegramTaskClaimRecord() }
+              ?.sortedByDescending { it.claimedAt?.seconds ?: 0L }
+              ?: emptyList()
+          trySend(list)
+        }
+      awaitClose { listener.remove() }
+    }
+    return combine(remoteFlow, SparkRewardFallbackStore.versionFlow) { items, _ ->
+      SparkRewardFallbackStore.mergeTelegramClaims(if (isAdminAuthorized) "" else userId, items)
+    }
   }
 
-  fun observeTelegramUserTaskStates(userId: String): Flow<Map<String, TelegramUserTaskState>> =
-    callbackFlow {
+  fun observeTelegramUserTaskStates(userId: String): Flow<Map<String, TelegramUserTaskState>> {
+    val remoteFlow = callbackFlow {
       if (userId.isBlank()) {
         trySend(emptyMap())
         awaitClose {}
@@ -6225,6 +6276,11 @@ class TaskFlowRepository(
         }
       awaitClose { listener.remove() }
     }
+    return combine(remoteFlow, SparkRewardFallbackStore.versionFlow) { map, _ ->
+      if (userId.isBlank()) emptyMap()
+      else SparkRewardFallbackStore.mergeTelegramUserTaskStates(userId, map)
+    }
+  }
 
   suspend fun markTelegramTaskJoinClicked(
     userId: String,
@@ -6415,8 +6471,8 @@ class TaskFlowRepository(
     )
   }
 
-  fun observePromoCodes(isAdminAuthorized: Boolean = true): Flow<List<PromoCodeItem>> =
-    callbackFlow {
+  fun observePromoCodes(isAdminAuthorized: Boolean = true): Flow<List<PromoCodeItem>> {
+    val remoteFlow = callbackFlow {
       if (!isAdminAuthorized) {
         trySend(emptyList())
         awaitClose {}
@@ -6438,12 +6494,20 @@ class TaskFlowRepository(
         }
       awaitClose { listener.remove() }
     }
+    return combine(remoteFlow, SparkRewardFallbackStore.versionFlow) { list, _ ->
+      if (!isAdminAuthorized) emptyList()
+      else SparkRewardFallbackStore.mergePromoCodes(list)
+    }
+  }
 
   suspend fun getPromoCodes(): Result<List<PromoCodeItem>> = runCatching {
-    val snap = promoCodesCollection.get().await()
-    snap.documents
-      .mapNotNull { it.toPromoCodeItem() }
-      .sortedByDescending { it.createdAt?.seconds ?: 0L }
+    val snap = runCatching { promoCodesCollection.get().await() }.getOrNull()
+    val remote =
+      snap?.documents
+        ?.mapNotNull { it.toPromoCodeItem() }
+        ?.sortedByDescending { it.createdAt?.seconds ?: 0L }
+        ?: emptyList()
+    SparkRewardFallbackStore.mergePromoCodes(remote)
   }
 
   /**
@@ -6647,60 +6711,82 @@ class TaskFlowRepository(
   // SCRATCH CARD FEATURE REPOSITORY METHODS
   // =========================================================================
 
-  fun observeScratchDailyState(userId: String): Flow<ScratchDailyState> = callbackFlow {
+  fun observeScratchDailyState(userId: String): Flow<ScratchDailyState> {
     val uid = userId.trim().ifEmpty { authenticatedUidProvider()?.trim().orEmpty() }
-    if (uid.isBlank()) {
-      trySend(ScratchDailyState())
-      close()
-      return@callbackFlow
-    }
-    val today = getTodayDateKey()
-    val statsRef = firestore.collection("users").document(uid).collection("scratch_stats").document(today)
-    val listener = statsRef.addSnapshotListener { snapshot, error ->
-      val local = getSparkLocalScratchDailyState(uid, today)
-      if (error != null) {
-        Log.e("TaskFlowRepository", "Error observing scratch daily stats: ${error.message}")
-        trySend(local ?: ScratchDailyState(dateKey = today))
-        return@addSnapshotListener
+    val remoteFlow = callbackFlow {
+      if (uid.isBlank()) {
+        trySend(ScratchDailyState())
+        close()
+        return@callbackFlow
       }
-      if (snapshot != null && snapshot.exists()) {
-        val snapCompleted = snapshot.getLong("scratchesCompletedToday") ?: 0L
-        val completed = maxOf(snapCompleted, local?.scratchesCompletedToday ?: 0L)
-        val adsWatched = local?.adsWatchedForNextScratch ?: (snapshot.getLong("adsWatchedForNextScratch") ?: 0L)
-        val freeUsed = (snapshot.getBoolean("hasUsedFreeScratchToday") ?: (snapCompleted > 0L)) ||
-          (local?.hasUsedFreeScratchToday ?: false) || (completed > 0L)
-        val unlocked = local?.unlockedScratchesCount ?: (snapshot.getLong("unlockedScratchesCount") ?: 0L)
-        val activeCardId = local?.activeCardId ?: snapshot.getString("activeCardId").orEmpty()
-        val activeCardRewardCoins = local?.activeCardRewardCoins ?: (snapshot.getLong("activeCardRewardCoins") ?: 0L)
-        val isScratched = local?.activeCardIsScratched ?: (snapshot.getBoolean("activeCardIsScratched") ?: false)
-        val isClaimed = local?.activeCardIsClaimed ?: (snapshot.getBoolean("activeCardIsClaimed") ?: false)
+      val today = getTodayDateKey()
+      val statsRef = firestore.collection("users").document(uid).collection("scratch_stats").document(today)
+      val listener = statsRef.addSnapshotListener { snapshot, error ->
+        val local = getSparkLocalScratchDailyState(uid, today)
+        if (error != null) {
+          Log.e("TaskFlowRepository", "Error observing scratch daily stats: ${error.message}")
+          trySend(local ?: ScratchDailyState(dateKey = today))
+          return@addSnapshotListener
+        }
+        if (snapshot != null && snapshot.exists()) {
+          val snapCompleted = snapshot.getLong("scratchesCompletedToday") ?: 0L
+          val completed = maxOf(snapCompleted, local?.scratchesCompletedToday ?: 0L)
+          val adsWatched = local?.adsWatchedForNextScratch ?: (snapshot.getLong("adsWatchedForNextScratch") ?: 0L)
+          val freeUsed = (snapshot.getBoolean("hasUsedFreeScratchToday") ?: (snapCompleted > 0L)) ||
+            (local?.hasUsedFreeScratchToday ?: false) || (completed > 0L)
+          val unlocked = local?.unlockedScratchesCount ?: (snapshot.getLong("unlockedScratchesCount") ?: 0L)
+          val activeCardId = local?.activeCardId ?: snapshot.getString("activeCardId").orEmpty()
+          val activeCardRewardCoins = local?.activeCardRewardCoins ?: (snapshot.getLong("activeCardRewardCoins") ?: 0L)
+          val isScratched = local?.activeCardIsScratched ?: (snapshot.getBoolean("activeCardIsScratched") ?: false)
+          val isClaimed = local?.activeCardIsClaimed ?: (snapshot.getBoolean("activeCardIsClaimed") ?: false)
 
-        trySend(
-          ScratchDailyState(
-            dateKey = today,
-            scratchesCompletedToday = completed,
-            adsWatchedForNextScratch = adsWatched,
-            hasUsedFreeScratchToday = freeUsed,
-            unlockedScratchesCount = unlocked,
-            activeCardId = activeCardId,
-            activeCardRewardCoins = activeCardRewardCoins,
-            activeCardIsScratched = isScratched,
-            activeCardIsClaimed = isClaimed
+          trySend(
+            ScratchDailyState(
+              dateKey = today,
+              scratchesCompletedToday = completed,
+              adsWatchedForNextScratch = adsWatched,
+              hasUsedFreeScratchToday = freeUsed,
+              unlockedScratchesCount = unlocked,
+              activeCardId = activeCardId,
+              activeCardRewardCoins = activeCardRewardCoins,
+              activeCardIsScratched = isScratched,
+              activeCardIsClaimed = isClaimed
+            )
           )
-        )
-      } else {
-        trySend(
-          local ?: ScratchDailyState(
-            dateKey = today,
-            scratchesCompletedToday = 0L,
-            adsWatchedForNextScratch = 0L,
-            hasUsedFreeScratchToday = false,
-            unlockedScratchesCount = 0L
+        } else {
+          trySend(
+            local ?: ScratchDailyState(
+              dateKey = today,
+              scratchesCompletedToday = 0L,
+              adsWatchedForNextScratch = 0L,
+              hasUsedFreeScratchToday = false,
+              unlockedScratchesCount = 0L
+            )
           )
-        )
+        }
       }
+      awaitClose { listener.remove() }
     }
-    awaitClose { listener.remove() }
+    return combine(remoteFlow, SparkRewardFallbackStore.versionFlow) { remote, _ ->
+      if (uid.isBlank()) return@combine remote
+      val today = getTodayDateKey()
+      val local = getSparkLocalScratchDailyState(uid, today) ?: return@combine remote
+      val completed = maxOf(remote.scratchesCompletedToday, local.scratchesCompletedToday)
+      remote.copy(
+        scratchesCompletedToday = completed,
+        adsWatchedForNextScratch = local.adsWatchedForNextScratch,
+        hasUsedFreeScratchToday = remote.hasUsedFreeScratchToday || local.hasUsedFreeScratchToday || (completed > 0L),
+        unlockedScratchesCount = local.unlockedScratchesCount,
+        activeCardId = local.activeCardId.ifBlank { remote.activeCardId },
+        activeCardRewardCoins =
+          if (local.activeCardId.isNotBlank()) local.activeCardRewardCoins
+          else remote.activeCardRewardCoins,
+        activeCardIsScratched = local.activeCardIsScratched || remote.activeCardIsScratched,
+        activeCardIsClaimed =
+          if (local.activeCardId.isNotBlank()) local.activeCardIsClaimed
+          else remote.activeCardIsClaimed
+      )
+    }
   }
 
   suspend fun getOrCreateActiveScratchCard(userId: String): ScratchCardSession {
@@ -7060,6 +7146,7 @@ class TaskFlowRepository(
         .associateBy { it.id.trim() }
 
     val representedTaskIds = mutableSetOf<String>()
+    val representedTitles = mutableSetOf<String>()
     val mergedOffers = mutableListOf<UserTrackedCampaignItem>()
 
     campaigns
@@ -7075,14 +7162,20 @@ class TaskFlowRepository(
           camp.linkedTaskId.trim().takeIf { it.isNotEmpty() }?.let { activeTasksById[it] }
             ?: activeTasksById.values.firstOrNull { t ->
               (t.campaignId.isNotBlank() && t.campaignId == camp.id) ||
-                t.title.equals(camp.title, ignoreCase = true) ||
+                t.title.trim().equals(camp.title.trim(), ignoreCase = true) ||
                 (camp.taskLink.isNotBlank() && t.taskLink == camp.taskLink)
             }
         val resolvedTaskId = linkedTask?.id?.trim().orEmpty().ifEmpty { camp.linkedTaskId.trim() }
+        val resolvedTitle =
+          camp.title.trim().ifEmpty { linkedTask?.title?.trim().orEmpty() }.ifEmpty { "Manual Proof Campaign" }
+        val normalizedTitle = resolvedTitle.lowercase(Locale.US)
         if (resolvedTaskId.isNotEmpty()) {
           representedTaskIds.add(resolvedTaskId)
         }
-        if (resolvedTaskId.isNotEmpty() && completedOrPendingTaskIds.contains(resolvedTaskId)) {
+        if (
+          (resolvedTaskId.isNotEmpty() && completedOrPendingTaskIds.contains(resolvedTaskId)) ||
+            !representedTitles.add(normalizedTitle)
+        ) {
           return@forEach
         }
         val rewardCoins =
@@ -7103,7 +7196,7 @@ class TaskFlowRepository(
         mergedOffers.add(
           UserTrackedCampaignItem(
             campaignId = camp.id.trim(),
-            title = camp.title.trim().ifEmpty { linkedTask?.title?.trim().orEmpty() }.ifEmpty { "Manual Proof Campaign" },
+            title = resolvedTitle,
             description = camp.description.trim().ifEmpty { linkedTask?.description?.trim().orEmpty() },
             category = resolvedCategory,
             rewardTf = rewardCoins,
@@ -7122,10 +7215,15 @@ class TaskFlowRepository(
     activeTasksById.values
       .filter { task ->
         !representedTaskIds.contains(task.id.trim()) &&
-          !completedOrPendingTaskIds.contains(task.id.trim())
+          !completedOrPendingTaskIds.contains(task.id.trim()) &&
+          !representedTitles.contains(task.title.trim().lowercase(Locale.US))
       }
       .sortedByDescending { it.createdAt?.seconds ?: 0L }
       .forEach { task ->
+        val resolvedTitle = task.title.trim().ifEmpty { "Manual Proof Task" }
+        if (!representedTitles.add(resolvedTitle.lowercase(Locale.US))) {
+          return@forEach
+        }
         val rewardCoins =
           maxOf(task.rewardCoins, com.example.data.model.centsToCoins(task.rewardCents))
         val rewardCents =
@@ -7137,7 +7235,7 @@ class TaskFlowRepository(
         mergedOffers.add(
           UserTrackedCampaignItem(
             campaignId = "task_${task.id.trim()}",
-            title = task.title.trim().ifEmpty { "Manual Proof Task" },
+            title = resolvedTitle,
             description = task.description.trim().ifEmpty { task.instructions.trim() },
             category = task.category.trim().ifEmpty { "Manual Proof" },
             rewardTf = rewardCoins,

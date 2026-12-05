@@ -176,11 +176,11 @@ object TaskStatus {
 
   val ALL_STAGES =
     listOf(
-      "Installation Confirmed",
-      "In Progress",
-      "Submitted",
-      "Pending Approval",
-      "Done"
+      "Open Offer",
+      "Complete Steps",
+      "Submit Proof",
+      "Pending Review",
+      "Verified & Done"
     )
 
   fun label(status: String, isActive: Boolean = true): String {
@@ -189,7 +189,7 @@ object TaskStatus {
     }
     return when (status.lowercase(Locale.US)) {
       PENDING -> "Available"
-      STAGE_INSTALLATION_CONFIRMED -> "Installation Confirmed"
+      STAGE_INSTALLATION_CONFIRMED -> "Available"
       STAGE_IN_PROGRESS -> "In Progress"
       SUBMITTED -> "Pending Review"
       STAGE_PENDING_APPROVAL -> "Pending Approval"
@@ -209,14 +209,11 @@ object TaskStatus {
     }
 
   /**
-   * Computes the current 0-based stage index (0..4) in the 5-stage user task completion flow:
-   * 0: Installation Confirmed
-   * 1: In Progress
-   * 2: Submitted
-   * 3: Pending Approval
-   * 4: Done
-   * Returns -1 if not yet started.
+   * Computes the current 0-based stage index (0..4) in the 5-stage user task completion flow.
+   * Unverified link clicks or step touches never advance the stage index; only actual proof
+   * submission (`SUBMITTED`) or Admin verification (`APPROVED`) advances the stage.
    */
+  @Suppress("UNUSED_PARAMETER")
   fun resolveFlowStageIndex(
     taskStatus: String,
     progressStatus: String = "",
@@ -226,26 +223,11 @@ object TaskStatus {
     return when (taskStatus.lowercase(Locale.US)) {
       APPROVED, STAGE_DONE -> 4
       SUBMITTED, STAGE_PENDING_APPROVAL -> 3
-      REJECTED -> 1
-      else -> {
-        when (progressStatus.lowercase(Locale.US)) {
-          STAGE_DONE -> 4
-          STAGE_PENDING_APPROVAL -> 3
-          STAGE_SUBMITTED -> 2
-          STAGE_IN_PROGRESS -> 1
-          STAGE_INSTALLATION_CONFIRMED -> if (completedStepsCount > 0) 1 else 0
-          else -> {
-            when {
-              completedStepsCount > 0 -> 1
-              installationConfirmed -> 0
-              else -> -1
-            }
-          }
-        }
-      }
+      else -> -1
     }
   }
 
+  @Suppress("UNUSED_PARAMETER")
   fun resolveFlowStageLabel(
     taskStatus: String,
     progressStatus: String = "",
@@ -259,14 +241,9 @@ object TaskStatus {
     if (taskStatus.lowercase(Locale.US) == REJECTED) {
       return "Needs Revision"
     }
-    return when (
-      resolveFlowStageIndex(taskStatus, progressStatus, completedStepsCount, installationConfirmed)
-    ) {
-      4 -> "Done"
-      3 -> "Pending Approval"
-      2 -> "Submitted"
-      1 -> "In Progress"
-      0 -> "Installation Confirmed"
+    return when (taskStatus.lowercase(Locale.US)) {
+      APPROVED, STAGE_DONE -> "Done"
+      SUBMITTED, STAGE_PENDING_APPROVAL -> "Pending Approval"
       else -> "Available"
     }
   }
@@ -1265,12 +1242,20 @@ data class SubmissionItem(
     val resolvedId = taskId.ifBlank { id }
     return TaskItem(
       id = resolvedId,
+      campaignId = existingTask?.campaignId ?: "",
       title = taskTitle.ifBlank { existingTask?.title ?: "Completed Task" },
       appName = appName.ifBlank { existingTask?.appName ?: "" },
       appIconUrl = appIconUrl.ifBlank { existingTask?.appIconUrl ?: "" },
       description = existingTask?.description ?: "Submitted task proof record preserved in history.",
       instructions = existingTask?.instructions ?: "",
+      installationInstructions = existingTask?.installationInstructions ?: "",
+      steps = existingTask?.steps ?: emptyList(),
       requiredProof = existingTask?.requiredProof ?: "",
+      referenceImages = existingTask?.referenceImages ?: emptyList(),
+      completionDurationMinutes = existingTask?.completionDurationMinutes ?: 5,
+      targetSubmissions = existingTask?.targetSubmissions ?: 0L,
+      completedSubmissions = existingTask?.completedSubmissions ?: 0L,
+      eligibilityRules = existingTask?.eligibilityRules ?: "All approved users",
       taskLink = existingTask?.taskLink ?: "",
       category = existingTask?.category ?: "App Install",
       rewardCents = if (rewardCents > 0L) rewardCents else (existingTask?.rewardCents ?: 0L),
