@@ -24,8 +24,8 @@ android {
         applicationId = "com.aistudio.taskflow.kxmpzq"
         minSdk = 24
         targetSdk = 36
-        versionCode = 54
-        versionName = "7.4"
+        versionCode = 55
+        versionName = "7.5"
 
         testInstrumentationRunner =
             "androidx.test.runner.AndroidJUnitRunner"
